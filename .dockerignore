@@ -1,0 +1,13 @@
+node_modules
+.next
+.git
+.env
+.env.local
+data
+*.db
+*.db-shm
+*.db-wal
+npm-debug.log*
+.DS_Store
+coverage
+tests/tmp*

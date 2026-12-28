@@ -1,0 +1,373 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* ============================================================
+   1. Financial (Default) — Crisp emerald gains, rose outflows
+   ============================================================ */
+:root,
+html[data-theme="financial"][data-mode="light"] {
+  --bg: #f4f6f8;
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --surface-3: #e2e8f0;
+  --border: #cbd5e1;
+  --text: #0f172a;
+  --text-muted: #475569;
+  --accent: #059669;
+  --accent-hover: #047857;
+  --accent-text: #ffffff;
+  --positive: #047857;
+  --positive-soft: #d1fae5;
+  --negative: #be123c;
+  --negative-soft: #ffe4e6;
+  --warning: #b45309;
+  --warning-soft: #fef3c7;
+  --info: #0369a1;
+  --info-soft: #e0f2fe;
+  --chart-1: #059669;
+  --chart-2: #0284c7;
+  --chart-3: #e11d48;
+  --chart-4: #d97706;
+}
+
+html[data-theme="financial"][data-mode="dark"] {
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-2: #1e293b;
+  --surface-3: #283548;
+  --border: #334155;
+  --text: #f8fafc;
+  --text-muted: #94a3b8;
+  --accent: #10b981;
+  --accent-hover: #34d399;
+  --accent-text: #022c22;
+  --positive: #34d399;
+  --positive-soft: rgba(16, 185, 129, 0.16);
+  --negative: #fb7185;
+  --negative-soft: rgba(244, 63, 94, 0.16);
+  --warning: #fbbf24;
+  --warning-soft: rgba(245, 158, 11, 0.16);
+  --info: #38bdf8;
+  --info-soft: rgba(56, 189, 248, 0.16);
+  --chart-1: #34d399;
+  --chart-2: #38bdf8;
+  --chart-3: #fb7185;
+  --chart-4: #fbbf24;
+}
+
+/* ============================================================
+   2. Midnight Slate — Cool slate & crisp teal fintech
+   ============================================================ */
+html[data-theme="midnight-slate"][data-mode="light"] {
+  --bg: #eef2f6;
+  --surface: #ffffff;
+  --surface-2: #e6ecf2;
+  --surface-3: #d8e1eb;
+  --border: #c2cedb;
+  --text: #0f172a;
+  --text-muted: #475569;
+  --accent: #0d9488;
+  --accent-hover: #0f766e;
+  --accent-text: #ffffff;
+  --positive: #0f766e;
+  --positive-soft: #ccfbf1;
+  --negative: #be123c;
+  --negative-soft: #ffe4e6;
+  --warning: #b45309;
+  --warning-soft: #fef3c7;
+  --info: #1d4ed8;
+  --info-soft: #dbeafe;
+  --chart-1: #0d9488;
+  --chart-2: #2563eb;
+  --chart-3: #e11d48;
+  --chart-4: #d97706;
+}
+
+html[data-theme="midnight-slate"][data-mode="dark"] {
+  --bg: #070d18;
+  --surface: #0f172a;
+  --surface-2: #17233a;
+  --surface-3: #22324f;
+  --border: #2c4063;
+  --text: #f1f5f9;
+  --text-muted: #93a4bc;
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-text: #042f2e;
+  --positive: #2dd4bf;
+  --positive-soft: rgba(45, 212, 191, 0.16);
+  --negative: #fb7185;
+  --negative-soft: rgba(251, 113, 133, 0.16);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.16);
+  --info: #60a5fa;
+  --info-soft: rgba(96, 165, 250, 0.16);
+  --chart-1: #2dd4bf;
+  --chart-2: #60a5fa;
+  --chart-3: #f43f5e;
+  --chart-4: #fbbf24;
+}
+
+/* ============================================================
+   3. Nordic — Arctic blue-gray with frost & amber accents
+   ============================================================ */
+html[data-theme="nordic"][data-mode="light"] {
+  --bg: #f3f6f9;
+  --surface: #fbfcfd;
+  --surface-2: #e9eff5;
+  --surface-3: #dce5ee;
+  --border: #c5d1dd;
+  --text: #162231;
+  --text-muted: #4b5d73;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #ffffff;
+  --positive: #0f766e;
+  --positive-soft: #ccfbf1;
+  --negative: #b91c1c;
+  --negative-soft: #fee2e2;
+  --warning: #b45309;
+  --warning-soft: #fef3c7;
+  --info: #0369a1;
+  --info-soft: #e0f2fe;
+  --chart-1: #0d9488;
+  --chart-2: #2563eb;
+  --chart-3: #c2410c;
+  --chart-4: #d97706;
+}
+
+html[data-theme="nordic"][data-mode="dark"] {
+  --bg: #0f1722;
+  --surface: #162130;
+  --surface-2: #1f2d40;
+  --surface-3: #2a3c54;
+  --border: #364b68;
+  --text: #eef3f8;
+  --text-muted: #9eb0c6;
+  --accent: #60a5fa;
+  --accent-hover: #93c5fd;
+  --accent-text: #0b192c;
+  --positive: #5eead4;
+  --positive-soft: rgba(94, 234, 212, 0.16);
+  --negative: #fca5a5;
+  --negative-soft: rgba(248, 113, 113, 0.16);
+  --warning: #fcd34d;
+  --warning-soft: rgba(251, 191, 36, 0.16);
+  --info: #93c5fd;
+  --info-soft: rgba(96, 165, 250, 0.16);
+  --chart-1: #5eead4;
+  --chart-2: #60a5fa;
+  --chart-3: #f87171;
+  --chart-4: #fbbf24;
+}
+
+/* ============================================================
+   4. Emerald Terminal — High-contrast forest & phosphor-mint
+   ============================================================ */
+html[data-theme="emerald-terminal"][data-mode="light"] {
+  --bg: #edf5f1;
+  --surface: #f9fcfa;
+  --surface-2: #dfece5;
+  --surface-3: #cce0d5;
+  --border: #a5c4b4;
+  --text: #072016;
+  --text-muted: #2d5645;
+  --accent: #047857;
+  --accent-hover: #065f46;
+  --accent-text: #ffffff;
+  --positive: #047857;
+  --positive-soft: #d1fae5;
+  --negative: #be123c;
+  --negative-soft: #ffe4e6;
+  --warning: #b45309;
+  --warning-soft: #fef3c7;
+  --info: #0f766e;
+  --info-soft: #ccfbf1;
+  --chart-1: #047857;
+  --chart-2: #0f766e;
+  --chart-3: #be123c;
+  --chart-4: #b45309;
+}
+
+html[data-theme="emerald-terminal"][data-mode="dark"] {
+  --bg: #050d0a;
+  --surface: #0b1914;
+  --surface-2: #12261e;
+  --surface-3: #1b362b;
+  --border: #264d3e;
+  --text: #e6fff5;
+  --text-muted: #7eb89f;
+  --accent: #34f5b5;
+  --accent-hover: #6effce;
+  --accent-text: #042117;
+  --positive: #34f5b5;
+  --positive-soft: rgba(52, 245, 181, 0.14);
+  --negative: #ff6b81;
+  --negative-soft: rgba(255, 107, 129, 0.16);
+  --warning: #ffd166;
+  --warning-soft: rgba(255, 209, 102, 0.16);
+  --info: #5ce1e6;
+  --info-soft: rgba(92, 225, 230, 0.16);
+  --chart-1: #34f5b5;
+  --chart-2: #5ce1e6;
+  --chart-3: #ff6b81;
+  --chart-4: #ffd166;
+}
+
+html[data-theme="emerald-terminal"] .tabular-nums {
+  font-family: var(--font-mono);
+}
+
+/* ============================================================
+   5. Warm Paper — Editorial warm ivory/espresso, terracotta & sage
+   ============================================================ */
+html[data-theme="warm-paper"][data-mode="light"] {
+  --bg: #f6f1ea;
+  --surface: #fffcf7;
+  --surface-2: #eee7dc;
+  --surface-3: #e3d9c9;
+  --border: #cfc2af;
+  --text: #2c221b;
+  --text-muted: #65564a;
+  --accent: #3d7a5a;
+  --accent-hover: #2f6147;
+  --accent-text: #ffffff;
+  --positive: #2f6e4e;
+  --positive-soft: #dceee3;
+  --negative: #b8442a;
+  --negative-soft: #f9e1db;
+  --warning: #a15c13;
+  --warning-soft: #faebd2;
+  --info: #3a6073;
+  --info-soft: #dfebf0;
+  --chart-1: #3d7a5a;
+  --chart-2: #4f7c8e;
+  --chart-3: #c2593f;
+  --chart-4: #b7791f;
+}
+
+html[data-theme="warm-paper"][data-mode="dark"] {
+  --bg: #171310;
+  --surface: #211b17;
+  --surface-2: #2d251f;
+  --surface-3: #3b3028;
+  --border: #4e4036;
+  --text: #f7efe5;
+  --text-muted: #b9a795;
+  --accent: #6fb38f;
+  --accent-hover: #8cc9a9;
+  --accent-text: #102419;
+  --positive: #7ac49d;
+  --positive-soft: rgba(111, 179, 143, 0.16);
+  --negative: #eb856b;
+  --negative-soft: rgba(224, 122, 95, 0.18);
+  --warning: #eab668;
+  --warning-soft: rgba(234, 182, 104, 0.16);
+  --info: #8bb4c9;
+  --info-soft: rgba(139, 180, 201, 0.16);
+  --chart-1: #7ac49d;
+  --chart-2: #8bb4c9;
+  --chart-3: #e07a5f;
+  --chart-4: #eab668;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Strip any accidental native number spinners anywhere */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+.lf-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+}
+
+.lf-input {
+  background-color: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  width: 100%;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.lf-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.72;
+}
+
+.lf-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--positive-soft);
+}
+
+.lf-btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-text);
+  border-radius: 0.5rem;
+  padding: 0.5rem 1rem;
+  font-weight: 600;
+  font-size: 0.875rem;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.lf-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.lf-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.lf-btn-secondary {
+  background-color: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.875rem;
+  font-weight: 500;
+  font-size: 0.875rem;
+  transition: background-color 120ms ease;
+}
+
+.lf-btn-secondary:hover:not(:disabled) {
+  background-color: var(--surface-3);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Safe area for mobile bottom navigation */
+.safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}

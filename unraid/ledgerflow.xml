@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>ledgerflow</Name>
+  <Repository>ghcr.io/tortugas12/ledgerflow:latest</Repository>
+  <Registry>https://ghcr.io/tortugas12/ledgerflow</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Tortugas12/ledgerflow/issues</Support>
+  <Project>https://github.com/Tortugas12/ledgerflow</Project>
+  <Overview>LedgerFlow is a self-hosted household finance and private timesheet PWA (Next.js App Router + SQLite + Drizzle ORM). Features read-only Household Financials (excluding timesheets and credentials), separate blind Admin Console, Snowball/Avalanche payoff planning, SimpleFIN Bridge sync, CSV/OFX import, and 5 Light/Dark themes. PRIVATE ACCESS ONLY: expose this container exclusively over Tailscale (Unraid Tailscale container integration or tailscale serve) — never port-forward or expose publicly to the WAN.</Overview>
+  <Category>Productivity: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:3080]</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/Tortugas12/ledgerflow/main/unraid/ledgerflow.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/Tortugas12/ledgerflow/main/public/icons/icon-512.png</Icon>
+  <ExtraParams>--security-opt no-new-privileges:true</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Generate strong 64-character hex values with openssl rand -hex 32 for SESSION_SECRET and LEDGERFLOW_ENCRYPTION_KEY before starting.</Requires>
+  <Config Name="WebUI Port" Target="3080" Default="3080" Mode="tcp" Description="LedgerFlow HTTP port (bind/expose only on your private Tailscale network)." Type="Port" Display="always" Required="true" Mask="false">3080</Config>
+  <Config Name="App Data (/data)" Target="/data" Default="/mnt/user/appdata/ledgerflow" Mode="rw" Description="Persistent storage directory for SQLite database (ledgerflow.db) and WAL files." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ledgerflow</Config>
+  <Config Name="SESSION_SECRET" Target="SESSION_SECRET" Default="" Mode="" Description="Required HMAC signing secret for HTTP-only session cookies. Generate with: openssl rand -hex 32" Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="LEDGERFLOW_ENCRYPTION_KEY" Target="LEDGERFLOW_ENCRYPTION_KEY" Default="" Mode="" Description="Required 32-byte (64 hex chars) key for AES-256-GCM encryption of SimpleFIN Bridge tokens at rest. Generate with: openssl rand -hex 32" Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="ADMIN_PASSWORD" Target="ADMIN_PASSWORD" Default="" Mode="" Description="Optional initial blind Admin Console password. Leave blank to set it during the first-run Setup Wizard." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="COOKIE_SECURE" Target="COOKIE_SECURE" Default="false" Mode="" Description="Set to false for plain Tailscale HTTP, or true when served exclusively over HTTPS (e.g. tailscale serve)." Type="Variable" Display="always" Required="false" Mask="false">false</Config>
+  <Config Name="DATABASE_PATH" Target="DATABASE_PATH" Default="/data/ledgerflow.db" Mode="" Description="SQLite database file path inside the container." Type="Variable" Display="advanced" Required="false" Mask="false">/data/ledgerflow.db</Config>
+  <Config Name="SEED_DEMO" Target="SEED_DEMO" Default="false" Mode="" Description="Set to true only if you want sample demo data seeded automatically when the database has zero users." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+  <Config Name="TZ" Target="TZ" Default="America/New_York" Mode="" Description="Container timezone (IANA format, e.g. America/New_York)." Type="Variable" Display="always" Required="false" Mask="false">America/New_York</Config>
+</Container>
