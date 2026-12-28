@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22-alpine AS base
+FROM node:26-alpine AS base
 RUN apk add --no-cache libc6-compat python3 make g++ sqlite
 
 FROM base AS deps
@@ -16,7 +16,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV DATABASE_PATH=/tmp/build-ledgerflow.db
 RUN npm run build && rm -f /tmp/build-ledgerflow.db*
 
-FROM node:22-alpine AS runner
+FROM node:26-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
