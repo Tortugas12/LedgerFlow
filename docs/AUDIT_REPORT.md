@@ -72,6 +72,15 @@ Test data: one account with 25,000 transactions over five years, 1,800 balance p
 - In the last run memory rose from 263 to 321 MB during that load. An earlier run stayed flat near 250 MB. A longer run has not been done, so a slow leak is not ruled out.
 - **One thing got worse:** the first page load grew from 218 to 248 KB, from the framework upgrade and the new features.
 
+## Container
+
+The Docker image was built and run here, with only the package server address and the sandbox's certificate changed.
+
+- With a data folder owned by root, the old behaviour failed ("attempt to write a readonly database"). The new image starts, and the app runs as `nextjs`.
+- A small database with the 1.0.1 layout upgraded on first start, and the old password and bills still worked.
+- The container was restarted during 200 writes. All 152 writes the app had confirmed were still there, and the sign-in survived.
+- The health check passes. The image is 363 MB on disk.
+
 ## Changes you will notice
 
 - Everyone must sign in again once after upgrading.
@@ -87,7 +96,6 @@ Test data: one account with 25,000 transactions over five years, 1,800 balance p
 
 ## Not tested
 
-- The Docker image. It could not be built here because the Alpine package server is blocked, so the container fix in item 10 is untested.
 - A real iPhone or Android phone, Firefox and Safari. Browser checks used Chromium with phone sizes.
 - A real Unraid server, and Tailscale.
 - A real SimpleFIN account. Sync was tested against a stand-in server.
