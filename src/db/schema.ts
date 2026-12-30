@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, real, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, index, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const appSettings = sqliteTable("app_settings", {
   key: text("key").primaryKey(),
@@ -20,6 +20,15 @@ export const users = sqliteTable("users", {
   lastLoginAt: text("last_login_at"),
 });
 
+// Server-side session list, so sign-out and password resets really end access.
+export const sessions = sqliteTable("sessions", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").references(() => users.id, { onDelete: "cascade" }), // null for the blind Admin
+  scope: text("scope").notNull(), // user | admin
+  createdAt: text("created_at").notNull(),
+  expiresAt: text("expires_at").notNull(),
+});
+
 export const userSettings = sqliteTable("user_settings", {
   userId: text("user_id")
     .primaryKey()
@@ -33,9 +42,7 @@ export const userSettings = sqliteTable("user_settings", {
   hourlyRate: real("hourly_rate").notNull().default(32.5),
   otMultiplier: real("ot_multiplier").notNull().default(1.5),
   estimatedTaxRate: real("estimated_tax_rate").notNull().default(0.24),
-  dhAllowanceByYearJson: text("dh_allowance_by_year_json")
-    .notNull()
-    .default('{"2026":8,"2027":16,"2028":16}'),
+  dhAllowanceByYearJson: text("dh_allowance_by_year_json").notNull().default('{"2026":8,"2027":16,"2028":16}'),
   startingVacationHrs: real("starting_vacation_hrs").notNull().default(80),
   startingSickHrs: real("starting_sick_hrs").notNull().default(64),
   startingCompHrs: real("starting_comp_hrs").notNull().default(16),
@@ -72,7 +79,8 @@ export const timesheetPeriods = sqliteTable(
     updatedAt: text("updated_at").notNull(),
   },
   (t) => ({
-    userPeriodUnique: uniqueIndex("idx_timesheet_periods_user_key").on(t.userId, t.periodKey),
+    // Keyed by dates, not period number: numbers move when the pay schedule changes.
+    userPeriodDates: index("idx_timesheet_periods_user_dates").on(t.userId, t.startDate, t.endDate),
   })
 );
 
@@ -107,7 +115,7 @@ export const bankAccounts = sqliteTable("bank_accounts", {
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
-  accountType: text("account_type").notNull().default("checking"), // checking | savings | cash | hysa
+  accountType: text("account_type").notNull().default("checking"), // checking | savings | hysa | cash | credit
   institution: text("institution").notNull().default(""),
   balance: real("balance").notNull().default(0),
   externalId: text("external_id"),
@@ -169,9 +177,8 @@ export const recurringBills = sqliteTable("recurring_bills", {
   amount: real("amount").notNull(),
   dueDay: integer("due_day").notNull().default(1),
   frequency: text("frequency").notNull().default("monthly"), // monthly | biweekly | annual
-  isPaidCurrentPeriod: integer("is_paid_current_period", { mode: "boolean" })
-    .notNull()
-    .default(false),
+  isPaidCurrentPeriod: integer("is_paid_current_period", { mode: "boolean" }).notNull().default(false),
+  paidOn: text("paid_on"), // YYYY-MM-DD of the last payment; "paid" expires with the billing cycle
   autoPay: integer("auto_pay", { mode: "boolean" }).notNull().default(false),
   updatedAt: text("updated_at").notNull(),
 });

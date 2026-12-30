@@ -1,22 +1,14 @@
-import { eq, asc } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, like, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import {
-  users,
-  userSettings,
-  bankAccounts,
-  balanceSnapshots,
-  debts,
-  recurringBills,
-  transactions,
-} from "@/db/schema";
-import {
-  generatePayPeriods,
-  findNextPayday,
-  type PayFrequency,
-} from "@/lib/pay-schedule";
+import { users, userSettings, bankAccounts, balanceSnapshots, debts, recurringBills, transactions } from "@/db/schema";
+import { generatePayPeriods, findNextPayday, type PayFrequency } from "@/lib/pay-schedule";
 import { todayIsoDate } from "@/lib/format";
+import { isBillPaidNow } from "@/lib/bills";
+import { sumAccounts, thinSnapshots } from "@/lib/balances";
 
 export interface HouseholdSummaryPayload {
+  /** False when the viewer has been left out of the household by the admin; everything else is then empty. */
+  isMember: boolean;
   memberCount: number;
   totalDebt: number;
   totalOriginalDebt: number;
@@ -56,6 +48,25 @@ export interface HouseholdSummaryPayload {
   }>;
 }
 
+export function emptyHousehold(isMember = true): HouseholdSummaryPayload {
+  return {
+    isMember,
+    memberCount: 0,
+    totalDebt: 0,
+    totalOriginalDebt: 0,
+    totalPaidOff: 0,
+    checkingTotal: 0,
+    savingsTotal: 0,
+    netCashAvailable: 0,
+    bufferTotal: 0,
+    monthlySpend: 0,
+    nextPayday: null,
+    debts: [],
+    bills: [],
+    snapshots: [],
+  };
+}
+
 /**
  * Read-only Household Financials aggregator.
  * STRICT PRIVACY: Explicitly NEVER queries or returns timesheetPeriods, timesheetDays,
@@ -79,23 +90,7 @@ export function buildHouseholdFinancials(dbOverride?: ReturnType<typeof getDb>):
     .filter((u) => u.isHouseholdMember);
 
   const memberIds = new Set(memberRows.map((u) => u.id));
-  if (memberIds.size === 0) {
-    return {
-      memberCount: 0,
-      totalDebt: 0,
-      totalOriginalDebt: 0,
-      totalPaidOff: 0,
-      checkingTotal: 0,
-      savingsTotal: 0,
-      netCashAvailable: 0,
-      bufferTotal: 0,
-      monthlySpend: 0,
-      nextPayday: null,
-      debts: [],
-      bills: [],
-      snapshots: [],
-    };
-  }
+  if (memberIds.size === 0) return emptyHousehold();
 
   // Filter out users who opted out in their personal settings
   const optOutRows = db
@@ -138,25 +133,14 @@ export function buildHouseholdFinancials(dbOverride?: ReturnType<typeof getDb>):
     }
   }
 
-  const allAccounts = db
-    .select({
-      userId: bankAccounts.userId,
-      accountType: bankAccounts.accountType,
-      balance: bankAccounts.balance,
-    })
-    .from(bankAccounts)
-    .all()
-    .filter((a) => sharingIds.has(a.userId));
-
-  let checkingTotal = 0;
-  let savingsTotal = 0;
-  for (const a of allAccounts) {
-    if (a.accountType === "savings" || a.accountType === "hysa") {
-      savingsTotal += a.balance;
-    } else {
-      checkingTotal += a.balance;
-    }
-  }
+  const ids = [...sharingIds];
+  const { checkingTotal, savingsTotal } = sumAccounts(
+    db
+      .select({ accountType: bankAccounts.accountType, balance: bankAccounts.balance })
+      .from(bankAccounts)
+      .where(inArray(bankAccounts.userId, ids))
+      .all()
+  );
 
   const allDebts = db
     .select({
@@ -172,9 +156,9 @@ export function buildHouseholdFinancials(dbOverride?: ReturnType<typeof getDb>):
       isActive: debts.isActive,
     })
     .from(debts)
+    .where(and(inArray(debts.userId, ids), eq(debts.isActive, true)))
     .orderBy(asc(debts.currentBalance))
-    .all()
-    .filter((d) => d.isActive && sharingIds.has(d.userId));
+    .all();
 
   let totalDebt = 0;
   let totalOriginalDebt = 0;
@@ -201,19 +185,18 @@ export function buildHouseholdFinancials(dbOverride?: ReturnType<typeof getDb>):
   const allBills = db
     .select({
       id: recurringBills.id,
-      userId: recurringBills.userId,
       name: recurringBills.name,
       category: recurringBills.category,
       amount: recurringBills.amount,
       dueDay: recurringBills.dueDay,
       frequency: recurringBills.frequency,
-      isPaidCurrentPeriod: recurringBills.isPaidCurrentPeriod,
+      paidOn: recurringBills.paidOn,
       autoPay: recurringBills.autoPay,
     })
     .from(recurringBills)
+    .where(inArray(recurringBills.userId, ids))
     .orderBy(asc(recurringBills.dueDay))
     .all()
-    .filter((b) => sharingIds.has(b.userId))
     .map((b) => ({
       id: b.id,
       name: b.name,
@@ -221,25 +204,23 @@ export function buildHouseholdFinancials(dbOverride?: ReturnType<typeof getDb>):
       amount: b.amount,
       dueDay: b.dueDay,
       frequency: b.frequency,
-      isPaidCurrentPeriod: b.isPaidCurrentPeriod,
+      isPaidCurrentPeriod: isBillPaidNow(b.frequency, b.paidOn, today),
       autoPay: b.autoPay,
     }));
 
-  const monthTxs = db
-    .select({
-      userId: transactions.userId,
-      txDate: transactions.txDate,
-      amount: transactions.amount,
-    })
-    .from(transactions)
-    .all()
-    .filter((t) => sharingIds.has(t.userId) && t.txDate.startsWith(currentMonth) && t.amount > 0);
+  const monthlySpend =
+    db
+      .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)` })
+      .from(transactions)
+      .where(
+        and(
+          inArray(transactions.userId, ids),
+          like(transactions.txDate, `${currentMonth}%`),
+          gt(transactions.amount, 0)
+        )
+      )
+      .get()?.total ?? 0;
 
-  const monthlySpend = Number(
-    monthTxs.reduce((sum, t) => sum + t.amount, 0).toFixed(2)
-  );
-
-  // Aggregate snapshots by date across sharing household members
   const rawSnaps = db
     .select({
       userId: balanceSnapshots.userId,
@@ -249,28 +230,31 @@ export function buildHouseholdFinancials(dbOverride?: ReturnType<typeof getDb>):
       debtTotal: balanceSnapshots.debtTotal,
     })
     .from(balanceSnapshots)
+    .where(inArray(balanceSnapshots.userId, ids))
     .orderBy(asc(balanceSnapshots.snapshotDate))
-    .all()
-    .filter((s) => sharingIds.has(s.userId));
+    .all();
 
-  const snapMap = new Map<
-    string,
-    { snapshotDate: string; checkingTotal: number; savingsTotal: number; debtTotal: number }
-  >();
-  for (const s of rawSnaps) {
-    const existing = snapMap.get(s.snapshotDate) ?? {
-      snapshotDate: s.snapshotDate,
-      checkingTotal: 0,
-      savingsTotal: 0,
-      debtTotal: 0,
-    };
-    existing.checkingTotal = Number((existing.checkingTotal + s.checkingTotal).toFixed(2));
-    existing.savingsTotal = Number((existing.savingsTotal + s.savingsTotal).toFixed(2));
-    existing.debtTotal = Number((existing.debtTotal + s.debtTotal).toFixed(2));
-    snapMap.set(s.snapshotDate, existing);
-  }
+  // Members record balances on different days, so carry each person's last known balance forward.
+  // Adding up only the rows for one date would make the household total dip and jump.
+  const latest = new Map<string, (typeof rawSnaps)[number]>();
+  const snapshots: HouseholdSummaryPayload["snapshots"] = [];
+  rawSnaps.forEach((snap, i) => {
+    latest.set(snap.userId, snap);
+    if (rawSnaps[i + 1]?.snapshotDate === snap.snapshotDate) return;
+    const point = { snapshotDate: snap.snapshotDate, checkingTotal: 0, savingsTotal: 0, debtTotal: 0 };
+    for (const v of latest.values()) {
+      point.checkingTotal += v.checkingTotal;
+      point.savingsTotal += v.savingsTotal;
+      point.debtTotal += v.debtTotal;
+    }
+    point.checkingTotal = Number(point.checkingTotal.toFixed(2));
+    point.savingsTotal = Number(point.savingsTotal.toFixed(2));
+    point.debtTotal = Number(point.debtTotal.toFixed(2));
+    snapshots.push(point);
+  });
 
   return {
+    isMember: true,
     memberCount: sharingIds.size,
     totalDebt: Number(totalDebt.toFixed(2)),
     totalOriginalDebt: Number(totalOriginalDebt.toFixed(2)),
@@ -279,12 +263,10 @@ export function buildHouseholdFinancials(dbOverride?: ReturnType<typeof getDb>):
     savingsTotal: Number(savingsTotal.toFixed(2)),
     netCashAvailable: Number((checkingTotal + savingsTotal).toFixed(2)),
     bufferTotal: Number(bufferTotal.toFixed(2)),
-    monthlySpend,
+    monthlySpend: Number(monthlySpend.toFixed(2)),
     nextPayday: earliestNextPayday,
     debts: householdDebts,
     bills: allBills,
-    snapshots: Array.from(snapMap.values()).sort((a, b) =>
-      a.snapshotDate.localeCompare(b.snapshotDate)
-    ),
+    snapshots: thinSnapshots(snapshots, today),
   };
 }

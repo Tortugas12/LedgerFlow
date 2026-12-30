@@ -19,14 +19,14 @@ html[data-theme="financial"][data-mode="light"] {
   --border: #cbd5e1;
   --text: #0f172a;
   --text-muted: #475569;
-  --accent: #059669;
-  --accent-hover: #047857;
+  --accent: #047857;
+  --accent-hover: #065f46;
   --accent-text: #ffffff;
   --positive: #047857;
   --positive-soft: #d1fae5;
   --negative: #be123c;
   --negative-soft: #ffe4e6;
-  --warning: #b45309;
+  --warning: #9a4a07;
   --warning-soft: #fef3c7;
   --info: #0369a1;
   --info-soft: #e0f2fe;
@@ -72,14 +72,14 @@ html[data-theme="midnight-slate"][data-mode="light"] {
   --border: #c2cedb;
   --text: #0f172a;
   --text-muted: #475569;
-  --accent: #0d9488;
-  --accent-hover: #0f766e;
+  --accent: #0f766e;
+  --accent-hover: #115e59;
   --accent-text: #ffffff;
-  --positive: #0f766e;
+  --positive: #0d6b64;
   --positive-soft: #ccfbf1;
   --negative: #be123c;
   --negative-soft: #ffe4e6;
-  --warning: #b45309;
+  --warning: #92400e;
   --warning-soft: #fef3c7;
   --info: #1d4ed8;
   --info-soft: #dbeafe;
@@ -125,14 +125,14 @@ html[data-theme="nordic"][data-mode="light"] {
   --border: #c5d1dd;
   --text: #162231;
   --text-muted: #4b5d73;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
+  --accent: #1d4ed8;
+  --accent-hover: #1e40af;
   --accent-text: #ffffff;
   --positive: #0f766e;
   --positive-soft: #ccfbf1;
   --negative: #b91c1c;
   --negative-soft: #fee2e2;
-  --warning: #b45309;
+  --warning: #92400e;
   --warning-soft: #fef3c7;
   --info: #0369a1;
   --info-soft: #e0f2fe;
@@ -178,14 +178,14 @@ html[data-theme="emerald-terminal"][data-mode="light"] {
   --border: #a5c4b4;
   --text: #072016;
   --text-muted: #2d5645;
-  --accent: #047857;
+  --accent: #046c4e;
   --accent-hover: #065f46;
   --accent-text: #ffffff;
-  --positive: #047857;
+  --positive: #046c4e;
   --positive-soft: #d1fae5;
   --negative: #be123c;
   --negative-soft: #ffe4e6;
-  --warning: #b45309;
+  --warning: #92400e;
   --warning-soft: #fef3c7;
   --info: #0f766e;
   --info-soft: #ccfbf1;
@@ -235,14 +235,14 @@ html[data-theme="warm-paper"][data-mode="light"] {
   --border: #cfc2af;
   --text: #2c221b;
   --text-muted: #65564a;
-  --accent: #3d7a5a;
-  --accent-hover: #2f6147;
+  --accent: #2f6147;
+  --accent-hover: #264f3a;
   --accent-text: #ffffff;
   --positive: #2f6e4e;
   --positive-soft: #dceee3;
-  --negative: #b8442a;
+  --negative: #9f3721;
   --negative-soft: #f9e1db;
-  --warning: #a15c13;
+  --warning: #824808;
   --warning-soft: #faebd2;
   --info: #3a6073;
   --info-soft: #dfebf0;
@@ -301,66 +301,71 @@ input[type="number"] {
   -moz-appearance: textfield;
 }
 
-.lf-card {
-  background-color: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 0.875rem;
-}
+/* In a layer, so Tailwind utilities such as w-auto or pl-8 can override these. */
+@layer components {
+  .lf-card {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 0.875rem;
+  }
 
-.lf-input {
-  background-color: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: 0.5rem;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.875rem;
-  width: 100%;
-  outline: none;
-  transition: border-color 120ms ease;
-}
+  .lf-input {
+    background-color: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.875rem;
+    width: 100%;
+    outline: none;
+    transition: border-color 120ms ease;
+  }
 
-.lf-input::placeholder {
-  color: var(--text-muted);
-  opacity: 0.72;
-}
+  .lf-input::placeholder {
+    color: var(--text-muted);
+    opacity: 0.72;
+  }
 
-.lf-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--positive-soft);
-}
+  .lf-input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--positive-soft);
+  }
 
-.lf-btn-primary {
-  background-color: var(--accent);
-  color: var(--accent-text);
-  border-radius: 0.5rem;
-  padding: 0.5rem 1rem;
-  font-weight: 600;
-  font-size: 0.875rem;
-  transition: background-color 120ms ease, opacity 120ms ease;
-}
+  .lf-btn-primary {
+    background-color: var(--accent);
+    color: var(--accent-text);
+    border-radius: 0.5rem;
+    padding: 0.5rem 1rem;
+    font-weight: 600;
+    font-size: 0.875rem;
+    transition:
+      background-color 120ms ease,
+      opacity 120ms ease;
+  }
 
-.lf-btn-primary:hover:not(:disabled) {
-  background-color: var(--accent-hover);
-}
+  .lf-btn-primary:hover:not(:disabled) {
+    background-color: var(--accent-hover);
+  }
 
-.lf-btn-primary:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
+  .lf-btn-primary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
 
-.lf-btn-secondary {
-  background-color: var(--surface-2);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  padding: 0.5rem 0.875rem;
-  font-weight: 500;
-  font-size: 0.875rem;
-  transition: background-color 120ms ease;
-}
+  .lf-btn-secondary {
+    background-color: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    padding: 0.5rem 0.875rem;
+    font-weight: 500;
+    font-size: 0.875rem;
+    transition: background-color 120ms ease;
+  }
 
-.lf-btn-secondary:hover:not(:disabled) {
-  background-color: var(--surface-3);
+  .lf-btn-secondary:hover:not(:disabled) {
+    background-color: var(--surface-3);
+  }
 }
 
 .tabular-nums {
@@ -370,4 +375,31 @@ input[type="number"] {
 /* Safe area for mobile bottom navigation */
 .safe-bottom {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Keep content clear of the notch and rounded corners on phones */
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+.safe-sides {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+/* iPhones zoom the whole page when a field with text under 16px is focused */
+@media (pointer: coarse) {
+  input.lf-input,
+  select.lf-input,
+  textarea.lf-input {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

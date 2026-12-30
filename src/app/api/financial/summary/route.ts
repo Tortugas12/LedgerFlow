@@ -1,37 +1,22 @@
 import { NextResponse } from "next/server";
-import { eq, asc } from "drizzle-orm";
+import { and, asc, eq, like, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import {
-  bankAccounts,
-  balanceSnapshots,
-  debts,
-  recurringBills,
-  transactions,
-  userSettings,
-} from "@/db/schema";
-import { getSessionUser } from "@/lib/auth";
-import { calculateSnowballPlan, projectPayoff } from "@/lib/snowball";
+import { bankAccounts, balanceSnapshots, debts, recurringBills, transactions, userSettings } from "@/db/schema";
+import { sumAccounts, thinSnapshots } from "@/lib/balances";
+import { isBillPaidNow } from "@/lib/bills";
+import { userRoute } from "@/lib/route";
 import { generatePayPeriods, findNextPayday, type PayFrequency } from "@/lib/pay-schedule";
 import { todayIsoDate } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-  const user = getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-
+export const GET = userRoute((_req, user) => {
   const db = getDb();
   const today = todayIsoDate();
   const currentMonth = today.slice(0, 7);
   const currentYear = Number(today.slice(0, 4));
 
-  const settings = db
-    .select()
-    .from(userSettings)
-    .where(eq(userSettings.userId, user.id))
-    .get();
+  const settings = db.select().from(userSettings).where(eq(userSettings.userId, user.id)).get();
 
   const accounts = db
     .select()
@@ -40,18 +25,7 @@ export async function GET() {
     .orderBy(asc(bankAccounts.name))
     .all();
 
-  const checkingTotal = Number(
-    accounts
-      .filter((a) => a.accountType !== "savings" && a.accountType !== "hysa")
-      .reduce((s, a) => s + a.balance, 0)
-      .toFixed(2)
-  );
-  const savingsTotal = Number(
-    accounts
-      .filter((a) => a.accountType === "savings" || a.accountType === "hysa")
-      .reduce((s, a) => s + a.balance, 0)
-      .toFixed(2)
-  );
+  const { checkingTotal, savingsTotal } = sumAccounts(accounts);
 
   const userDebts = db
     .select()
@@ -70,33 +44,34 @@ export async function GET() {
     .from(recurringBills)
     .where(eq(recurringBills.userId, user.id))
     .orderBy(asc(recurringBills.dueDay))
-    .all();
+    .all()
+    .map((b) => ({ ...b, isPaidCurrentPeriod: isBillPaidNow(b.frequency, b.paidOn, today) }));
 
   const snapshots = db
-    .select()
+    .select({
+      snapshotDate: balanceSnapshots.snapshotDate,
+      checkingTotal: balanceSnapshots.checkingTotal,
+      savingsTotal: balanceSnapshots.savingsTotal,
+      debtTotal: balanceSnapshots.debtTotal,
+    })
     .from(balanceSnapshots)
     .where(eq(balanceSnapshots.userId, user.id))
     .orderBy(asc(balanceSnapshots.snapshotDate))
     .all();
 
-  const monthTxs = db
-    .select()
+  const month = db
+    .select({
+      spend: sql<number>`coalesce(sum(max(${transactions.amount}, 0)), 0)`,
+      income: sql<number>`coalesce(-sum(min(${transactions.amount}, 0)), 0)`,
+    })
     .from(transactions)
-    .where(eq(transactions.userId, user.id))
-    .all()
-    .filter((t) => t.txDate.startsWith(currentMonth));
-
-  const monthSpend = Number(
-    monthTxs.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0).toFixed(2)
-  );
-  const monthIncome = Number(
-    Math.abs(monthTxs.filter((t) => t.amount < 0).reduce((s, t) => s + t.amount, 0)).toFixed(2)
-  );
+    .where(and(eq(transactions.userId, user.id), like(transactions.txDate, `${currentMonth}%`)))
+    .get();
+  const monthSpend = Number((month?.spend ?? 0).toFixed(2));
+  const monthIncome = Number((month?.income ?? 0).toFixed(2));
   const monthlySurplus = Number((monthIncome - monthSpend).toFixed(2));
 
-  const strategy = (settings?.payoffStrategy === "avalanche" ? "avalanche" : "snowball") as
-    | "snowball"
-    | "avalanche";
+  const strategy = (settings?.payoffStrategy === "avalanche" ? "avalanche" : "snowball") as "snowball" | "avalanche";
   const buffer = settings?.cashBuffer ?? 1000;
   const periods = generatePayPeriods(
     {
@@ -109,9 +84,6 @@ export async function GET() {
     currentYear + 1
   );
   const nextPayday = findNextPayday(periods, today)?.payDate ?? null;
-
-  const snowballPlan = calculateSnowballPlan(userDebts, checkingTotal, buffer, strategy);
-  const projection = projectPayoff(userDebts, 250, strategy, today);
 
   return NextResponse.json({
     kpis: {
@@ -139,8 +111,6 @@ export async function GET() {
           : 0,
     })),
     bills,
-    snapshots,
-    snowballPlan,
-    projection,
+    snapshots: thinSnapshots(snapshots, today),
   });
-}
+});

@@ -10,8 +10,8 @@ export async function GET() {
   const db = getDb();
   const totalUsersRow = db.select({ value: count() }).from(users).get();
   const userCount = totalUsersRow?.value ?? 0;
-  const user = getSessionUser();
-  const adminAuthenticated = isAdminAuthenticated();
+  const user = await getSessionUser();
+  const adminAuthenticated = await isAdminAuthenticated();
 
   return NextResponse.json({
     needsSetup: userCount === 0,

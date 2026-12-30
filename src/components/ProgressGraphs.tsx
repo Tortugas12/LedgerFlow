@@ -1,18 +1,18 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import {
-  ResponsiveContainer,
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid,
-} from "recharts";
+import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
 import { HelpPopover } from "@/components/HelpPopover";
+import { chartTick, chartTooltipStyle, Segmented } from "@/components/ui";
 import { computeRangeDelta, filterSnapshotsByRange, type ChartRange, type SnapshotPoint } from "@/lib/charts";
-import { formatCurrency, formatCurrencyCompact, formatDateMonthDay, todayIsoDate } from "@/lib/format";
+import {
+  formatCurrency,
+  formatCurrencyCompact,
+  formatDateMonthDay,
+  formatDateShort,
+  formatMonthLabel,
+  todayIsoDate,
+} from "@/lib/format";
 
 const RANGES: Array<{ id: ChartRange; label: string }> = [
   { id: "YTD", label: "YTD" },
@@ -21,6 +21,13 @@ const RANGES: Array<{ id: ChartRange; label: string }> = [
   { id: "5Y", label: "5 Year" },
   { id: "ALL", label: "Cumulative" },
 ];
+
+/** Up to five dates spread across the points, always including the first and last. */
+function pickTicks(times: number[]): number[] {
+  const count = Math.min(5, times.length);
+  if (count < 2) return times;
+  return Array.from({ length: count }, (_, i) => times[Math.round((i * (times.length - 1)) / (count - 1))]);
+}
 
 interface ProgressGraphsProps {
   snapshots: SnapshotPoint[];
@@ -31,26 +38,16 @@ interface ProgressGraphsProps {
 export function ProgressGraphs({ snapshots, debtTitle, bankTitle }: ProgressGraphsProps) {
   const [range, setRange] = useState<ChartRange>("YTD");
 
-  const filtered = useMemo(
-    () => filterSnapshotsByRange(snapshots, range, todayIsoDate()),
-    [snapshots, range]
-  );
+  const filtered = useMemo(() => filterSnapshotsByRange(snapshots, range, todayIsoDate()), [snapshots, range]);
 
-  const debtDelta = useMemo(
-    () => computeRangeDelta(filtered.map((p) => p.debtTotal)),
-    [filtered]
-  );
+  const debtDelta = useMemo(() => computeRangeDelta(filtered.map((p) => p.debtTotal)), [filtered]);
 
-  const cashDelta = useMemo(
-    () => computeRangeDelta(filtered.map((p) => p.checkingTotal + p.savingsTotal)),
-    [filtered]
-  );
+  const cashDelta = useMemo(() => computeRangeDelta(filtered.map((p) => p.checkingTotal + p.savingsTotal)), [filtered]);
 
   const chartData = useMemo(
     () =>
       filtered.map((p) => ({
-        date: p.snapshotDate,
-        label: formatDateMonthDay(p.snapshotDate),
+        time: Date.parse(p.snapshotDate),
         debt: p.debtTotal,
         checking: p.checkingTotal,
         savings: p.savingsTotal,
@@ -58,26 +55,38 @@ export function ProgressGraphs({ snapshots, debtTitle, bankTitle }: ProgressGrap
     [filtered]
   );
 
+  // Real dates on the axis, because balances are not recorded at even intervals.
+  const spansYears =
+    chartData.length > 0 && chartData[chartData.length - 1].time - chartData[0].time > 400 * 86_400_000;
+  const toIso = (time: number) => new Date(time).toISOString().slice(0, 10);
+  const timeAxis = (
+    <XAxis
+      dataKey="time"
+      type="number"
+      scale="time"
+      domain={["dataMin", "dataMax"]}
+      ticks={pickTicks(chartData.map((p) => p.time))}
+      tickFormatter={(t: number) =>
+        spansYears ? formatMonthLabel(toIso(t).slice(0, 7)).replace(/^(\w{3})\w*/, "$1") : formatDateMonthDay(toIso(t))
+      }
+      tick={chartTick}
+      axisLine={{ stroke: "var(--border)" }}
+      tickLine={false}
+    />
+  );
+  const last = filtered[filtered.length - 1];
+  const debtSummary = last
+    ? `${debtTitle}: ${formatCurrency(last.debtTotal)} on ${formatDateShort(last.snapshotDate)}`
+    : debtTitle;
+  const cashSummary = last
+    ? `${bankTitle}: checking ${formatCurrency(last.checkingTotal)}, savings ${formatCurrency(last.savingsTotal)} on ${formatDateShort(last.snapshotDate)}`
+    : bankTitle;
+  const tooltipDate = (t: unknown) => formatDateShort(toIso(Number(t)));
+  const single = chartData.length === 1; // a lone point has no line, so draw a dot
+
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex flex-wrap rounded-lg border border-border bg-surface p-0.5">
-          {RANGES.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              onClick={() => setRange(r.id)}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                range === r.id
-                  ? "bg-accent text-accent-text"
-                  : "text-text-muted hover:text-text"
-              }`}
-            >
-              {r.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <Segmented label="Graph range" options={RANGES} value={range} onChange={setRange} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Debt Progress Card */}
@@ -94,9 +103,7 @@ export function ProgressGraphs({ snapshots, debtTitle, bankTitle }: ProgressGrap
               <p className="mt-0.5 text-xs text-text-muted">
                 Range change:{" "}
                 <span
-                  className={`font-semibold tabular-nums ${
-                    debtDelta.delta <= 0 ? "text-positive" : "text-negative"
-                  }`}
+                  className={`font-semibold tabular-nums ${debtDelta.delta <= 0 ? "text-positive" : "text-negative"}`}
                 >
                   {debtDelta.delta > 0 ? "+" : ""}
                   {formatCurrency(debtDelta.delta)} ({debtDelta.pct > 0 ? "+" : ""}
@@ -105,7 +112,7 @@ export function ProgressGraphs({ snapshots, debtTitle, bankTitle }: ProgressGrap
               </p>
             </div>
           </div>
-          <div className="h-56 w-full">
+          <div className="h-56 w-full" role="img" aria-label={debtSummary}>
             {chartData.length === 0 ? (
               <div className="flex h-full items-center justify-center text-xs text-text-muted">
                 No debt snapshots recorded yet.
@@ -120,31 +127,22 @@ export function ProgressGraphs({ snapshots, debtTitle, bankTitle }: ProgressGrap
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" strokeOpacity={0.5} />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fill: "var(--text-muted)", fontSize: 11 }}
-                    axisLine={{ stroke: "var(--border)" }}
-                    tickLine={false}
-                  />
+                  {timeAxis}
                   <YAxis
                     tickFormatter={(v) => formatCurrencyCompact(Number(v))}
-                    tick={{ fill: "var(--text-muted)", fontSize: 11 }}
+                    tick={chartTick}
                     axisLine={false}
                     tickLine={false}
                     width={52}
                   />
                   <Tooltip
                     formatter={(val) => [formatCurrency(Number(val)), "Debt"]}
-                    contentStyle={{
-                      backgroundColor: "var(--surface)",
-                      borderColor: "var(--border)",
-                      borderRadius: "8px",
-                      fontSize: "12px",
-                      color: "var(--text)",
-                    }}
+                    labelFormatter={tooltipDate}
+                    contentStyle={chartTooltipStyle}
                   />
                   <Area
                     type="monotone"
+                    dot={single}
                     dataKey="debt"
                     stroke="var(--chart-3)"
                     strokeWidth={2}
@@ -170,9 +168,7 @@ export function ProgressGraphs({ snapshots, debtTitle, bankTitle }: ProgressGrap
               <p className="mt-0.5 text-xs text-text-muted">
                 Range change:{" "}
                 <span
-                  className={`font-semibold tabular-nums ${
-                    cashDelta.delta >= 0 ? "text-positive" : "text-negative"
-                  }`}
+                  className={`font-semibold tabular-nums ${cashDelta.delta >= 0 ? "text-positive" : "text-negative"}`}
                 >
                   {cashDelta.delta >= 0 ? "+" : ""}
                   {formatCurrency(cashDelta.delta)} ({cashDelta.pct >= 0 ? "+" : ""}
@@ -191,7 +187,7 @@ export function ProgressGraphs({ snapshots, debtTitle, bankTitle }: ProgressGrap
               </span>
             </div>
           </div>
-          <div className="h-56 w-full">
+          <div className="h-56 w-full" role="img" aria-label={cashSummary}>
             {chartData.length === 0 ? (
               <div className="flex h-full items-center justify-center text-xs text-text-muted">
                 No bank snapshots recorded yet.
@@ -210,15 +206,10 @@ export function ProgressGraphs({ snapshots, debtTitle, bankTitle }: ProgressGrap
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" strokeOpacity={0.5} />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fill: "var(--text-muted)", fontSize: 11 }}
-                    axisLine={{ stroke: "var(--border)" }}
-                    tickLine={false}
-                  />
+                  {timeAxis}
                   <YAxis
                     tickFormatter={(v) => formatCurrencyCompact(Number(v))}
-                    tick={{ fill: "var(--text-muted)", fontSize: 11 }}
+                    tick={chartTick}
                     axisLine={false}
                     tickLine={false}
                     width={52}
@@ -228,16 +219,12 @@ export function ProgressGraphs({ snapshots, debtTitle, bankTitle }: ProgressGrap
                       formatCurrency(Number(val)),
                       name === "checking" ? "Checking" : "Savings",
                     ]}
-                    contentStyle={{
-                      backgroundColor: "var(--surface)",
-                      borderColor: "var(--border)",
-                      borderRadius: "8px",
-                      fontSize: "12px",
-                      color: "var(--text)",
-                    }}
+                    labelFormatter={tooltipDate}
+                    contentStyle={chartTooltipStyle}
                   />
                   <Area
                     type="monotone"
+                    dot={single}
                     dataKey="checking"
                     stackId="cash"
                     stroke="var(--chart-2)"
@@ -246,6 +233,7 @@ export function ProgressGraphs({ snapshots, debtTitle, bankTitle }: ProgressGrap
                   />
                   <Area
                     type="monotone"
+                    dot={single}
                     dataKey="savings"
                     stackId="cash"
                     stroke="var(--chart-1)"

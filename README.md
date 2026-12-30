@@ -40,7 +40,8 @@ On every push to `main` (and PRs for checks), `.github/workflows/docker-publish.
 1. `npm run typecheck` (`tsc --noEmit`)
 2. `npm run lint` (`next lint`)
 3. `npm test` (`vitest run`)
-4. Builds and pushes `ghcr.io/tortugas12/ledgerflow:latest` (plus `sha-*` and semver tags on `v*` tags) using `GITHUB_TOKEN` (`packages: write`).
+4. `npm run build`, then `npm run test:server` against the built app
+5. Builds and pushes `ghcr.io/tortugas12/ledgerflow:latest` (plus `sha-*` and semver tags on `v*` tags) using `GITHUB_TOKEN` (`packages: write`).
 
 > **Secrets note:** No manual GitHub Actions secrets are required for GHCR publishing. Runtime secrets (`SESSION_SECRET`, `LEDGERFLOW_ENCRYPTION_KEY`, `ADMIN_PASSWORD`) belong strictly in Unraid (or your local `.env`), never in GitHub.
 
@@ -108,7 +109,8 @@ All persistent data lives inside `/mnt/user/appdata/ledgerflow` (mounted to `/da
   ```bash
   docker exec ledgerflow sqlite3 /data/ledgerflow.db ".backup '/data/backup-$(date +%F).db'"
   ```
-- Restore:
+- Restore a JSON backup: **Settings → Bank Sync & Backups**.
+- Restore a SQLite backup:
   ```bash
   docker stop ledgerflow
   cp /mnt/user/appdata/ledgerflow/backup-YYYY-MM-DD.db /mnt/user/appdata/ledgerflow/ledgerflow.db
@@ -126,6 +128,7 @@ npm run typecheck
 npm run lint
 npm test
 npm run build
+npm run test:server
 ```
 
 ## Layout & Navigation Notes
@@ -134,5 +137,6 @@ npm run build
 
 ## Documentation & License
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Schema, auth & blind Admin isolation, Household privacy exclusions, AES-256-GCM encryption, pay period vs. W-2 YTD rules, themes, and PWA caching.
+- [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) — What the full audit found, fixed and could not test.
 - [CHANGELOG.md](CHANGELOG.md) — Release history (`v1.0.1`).
 - [LICENSE](LICENSE) — MIT License (Copyright © 2026 Rob Garbe / Tortugas12).

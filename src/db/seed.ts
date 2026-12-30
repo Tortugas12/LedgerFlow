@@ -11,7 +11,7 @@ function main() {
 
   if (!hasAdminPasswordConfigured()) {
     const adminPw = process.env.ADMIN_PASSWORD?.trim() || "ChangeMeAdmin!2026";
-    setAdminPasswordHash(adminPw);
+    setAdminPasswordHash(hashPassword(adminPw));
     console.log("Configured initial blind Admin password.");
   }
 

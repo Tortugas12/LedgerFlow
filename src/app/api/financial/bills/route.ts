@@ -1,9 +1,8 @@
-import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { recurringBills } from "@/db/schema";
-import { getSessionUser } from "@/lib/auth";
+import { newId, parseBody, userRoute } from "@/lib/route";
 
 export const dynamic = "force-dynamic";
 
@@ -16,29 +15,12 @@ const CreateBillSchema = z.object({
   autoPay: z.boolean().optional().default(false),
 });
 
-export async function POST(req: Request) {
-  const user = getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-
-  const body = await req.json();
-  const parsed = CreateBillSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid recurring bill fields." }, { status: 400 });
-  }
-
-  const db = getDb();
-  const id = `bill_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-  db.insert(recurringBills)
-    .values({
-      id,
-      userId: user.id,
-      ...parsed.data,
-      isPaidCurrentPeriod: false,
-      updatedAt: new Date().toISOString(),
-    })
+export const POST = userRoute(async (req, user) => {
+  const body = await parseBody(req, CreateBillSchema, "Those bill details are not valid.");
+  const id = newId("bill");
+  getDb()
+    .insert(recurringBills)
+    .values({ id, userId: user.id, ...body, updatedAt: new Date().toISOString() })
     .run();
-
   return NextResponse.json({ id, ok: true }, { status: 201 });
-}
+});

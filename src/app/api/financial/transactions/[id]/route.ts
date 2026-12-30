@@ -3,66 +3,33 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { transactions } from "@/db/schema";
-import { getSessionUser } from "@/lib/auth";
+import { ApiError, parseBody, userRoute } from "@/lib/route";
 
 export const dynamic = "force-dynamic";
 
-const UpdateTxSchema = z.object({
-  category: z.string().trim().min(1).max(60).optional(),
-  merchant: z.string().trim().min(1).max(120).optional(),
-  description: z.string().max(200).optional(),
+const UpdateTxSchema = z
+  .object({
+    category: z.string().trim().min(1).max(60).optional(),
+    merchant: z.string().trim().min(1).max(120).optional(),
+    description: z.string().max(200).optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0);
+
+const owned = (userId: string, id: string) => and(eq(transactions.id, id), eq(transactions.userId, userId));
+
+export const PATCH = userRoute(async (req, user, { id }) => {
+  // Look the record up first so another user's ID always reads as "not found".
+  const db = getDb();
+  if (!db.select({ id: transactions.id }).from(transactions).where(owned(user.id, id)).get()) {
+    throw new ApiError(404, "Transaction not found.");
+  }
+  const body = await parseBody(req, UpdateTxSchema, "That transaction update is not valid.");
+  db.update(transactions).set(body).where(owned(user.id, id)).run();
+  return NextResponse.json({ ok: true });
 });
 
-export async function PATCH(
-  req: Request,
-  context: { params: { id: string } }
-) {
-  const user = getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-
-  const body = await req.json();
-  const parsed = UpdateTxSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid transaction update." }, { status: 400 });
-  }
-
-  const db = getDb();
-  const existing = db
-    .select({ id: transactions.id })
-    .from(transactions)
-    .where(and(eq(transactions.id, context.params.id), eq(transactions.userId, user.id)))
-    .get();
-
-  if (!existing) {
-    return NextResponse.json({ error: "Transaction not found." }, { status: 404 });
-  }
-
-  db.update(transactions).set(parsed.data).where(eq(transactions.id, existing.id)).run();
+export const DELETE = userRoute((_req, user, { id }) => {
+  const result = getDb().delete(transactions).where(owned(user.id, id)).run();
+  if (result.changes === 0) throw new ApiError(404, "Transaction not found.");
   return NextResponse.json({ ok: true });
-}
-
-export async function DELETE(
-  _req: Request,
-  context: { params: { id: string } }
-) {
-  const user = getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-
-  const db = getDb();
-  const existing = db
-    .select({ id: transactions.id })
-    .from(transactions)
-    .where(and(eq(transactions.id, context.params.id), eq(transactions.userId, user.id)))
-    .get();
-
-  if (!existing) {
-    return NextResponse.json({ error: "Transaction not found." }, { status: 404 });
-  }
-
-  db.delete(transactions).where(eq(transactions.id, existing.id)).run();
-  return NextResponse.json({ ok: true });
-}
+});

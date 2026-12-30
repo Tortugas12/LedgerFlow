@@ -1,0 +1,8 @@
+import { it, expect } from "vitest";
+import { projectPayoff } from "@/lib/snowball";
+import { generatePayPeriods } from "@/lib/pay-schedule";
+const D=(o:object)=>({id:"a",name:"a",originalBalance:1,currentBalance:1000,minPayment:50,apr:12,dueDay:1,...o});
+it("single-loan payoff matches closed form",()=>{for(const [B,p,apr] of [[1000,50,12],[20000,400,5.5],[300000,1900,6.5]] as const){const r=apr/1200;const n=-Math.log(1-r*B/p)/Math.log(1+r);const res=projectPayoff([D({currentBalance:B,minPayment:p,apr})],0);expect(res.monthsToPayoff).toBe(Math.ceil(n))}});
+it("periods tile with no gaps, numbering restarts",()=>{for(const f of ["weekly","biweekly","semimonthly","monthly"] as const)for(let dow=0;dow<7;dow++){const ps=generatePayPeriods({seedPayday:"2026-01-08",payFrequency:f,periodEndDayOfWeek:dow,paydayLagDays:5},2020,2036);for(let i=1;i<ps.length;i++){const d=(Date.parse(ps[i].startDate)-Date.parse(ps[i-1].endDate))/864e5;expect(d).toBe(1);if(ps[i].periodEndYear!==ps[i-1].periodEndYear)expect(ps[i].periodNumber).toBe(1)}}});
+it("30-year mortgage that amortises exactly",()=>{const r=6.5/1200,B=300000,p=B*r/(1-Math.pow(1+r,-360));const x=projectPayoff([D({currentBalance:B,minPayment:Math.ceil(p*100)/100,apr:6.5})],0);expect(x.curve.at(-1)!.remainingBalance).toBeLessThan(1)});
+it("avalanche never pays more interest than snowball",()=>{for(let k=0;k<300;k++){const ds=Array.from({length:4},(_,i)=>D({id:String(i),currentBalance:200+((k*7919+i*3571)%9000),apr:(k*31+i*17)%30,minPayment:200}));const a=projectPayoff(ds,300,"avalanche"),s=projectPayoff(ds,300,"snowball");expect(a.totalInterestPaid).toBeLessThanOrEqual(s.totalInterestPaid+0.05)}});

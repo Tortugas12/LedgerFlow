@@ -1,10 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { Sun, Moon, Download, Shield, RefreshCw, Check } from "lucide-react";
 import { THEMES, type ThemeId, type ThemeMode } from "@/lib/themes";
 import { NumericInput } from "@/components/NumericInput";
 import { HelpPopover } from "@/components/HelpPopover";
+import { Field, LoadState, Segmented, useSave } from "@/components/ui";
+import { api, useApi } from "@/lib/client";
+import { isRealIsoDate } from "@/lib/dates";
+import { formatDateShort, todayIsoDate } from "@/lib/format";
+import { findCurrentPayPeriod, findNextPayday, generatePayPeriods, getDhAllowanceForYear } from "@/lib/pay-schedule";
 
 interface SettingsPayload {
   theme: ThemeId;
@@ -39,93 +44,64 @@ interface SettingsViewProps {
   theme: ThemeId;
   themeMode: ThemeMode;
   onThemeChange: (nextTheme: ThemeId, nextMode: ThemeMode) => void;
+  onDisplayNameChange: (displayName: string) => void;
 }
 
-export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewProps) {
+export function SettingsView({ theme, themeMode, onThemeChange, onDisplayNameChange }: SettingsViewProps) {
+  const { data: loaded, error, reload } = useApi<SettingsPayload>("/api/settings");
   const [data, setData] = useState<SettingsPayload | null>(null);
+  const tokenId = useId();
   const [simplefinInput, setSimplefinInput] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState("");
+  const { notice, busy, save } = useSave();
 
-  const loadSettings = useCallback(async () => {
-    const res = await fetch("/api/settings", { cache: "no-store" });
-    if (res.ok) {
-      setData(await res.json());
-    }
-  }, []);
+  useEffect(() => setData(loaded), [loaded]);
 
-  useEffect(() => {
-    loadSettings();
-  }, [loadSettings]);
-
-  const showNotice = (msg: string) => {
-    setMessage(msg);
-    setTimeout(() => setMessage(""), 3500);
-  };
-
-  const applyAndSaveTheme = async (nextTheme: ThemeId, nextMode: ThemeMode) => {
+  const applyAndSaveTheme = (nextTheme: ThemeId, nextMode: ThemeMode) => {
     onThemeChange(nextTheme, nextMode);
-    await fetch("/api/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ theme: nextTheme, themeMode: nextMode }),
+    void save(async () => {
+      await api("/api/settings", "PATCH", { theme: nextTheme, themeMode: nextMode });
+      return "Theme saved.";
     });
-    showNotice("Theme saved.");
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!data) return;
-    setSaving(true);
-    try {
-      const payload = {
+    await save(async () => {
+      const token = simplefinInput.trim();
+      await api("/api/settings", "PATCH", {
         displayName: data.displayName,
         ...data.settings,
-        ...(simplefinInput.trim() ? { simplefinSetupToken: simplefinInput.trim() } : {}),
-      };
-      const res = await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        ...(token ? { simplefinSetupToken: token } : {}),
       });
-      if (res.ok) {
-        setSimplefinInput("");
-        await loadSettings();
-        showNotice("Settings saved.");
-      } else {
-        showNotice("Could not save settings. Check DH JSON format.");
-      }
-    } finally {
-      setSaving(false);
-    }
+      setSimplefinInput("");
+      onDisplayNameChange(data.displayName.trim());
+      await reload();
+      return "Settings saved.";
+    });
   };
 
-  const clearToken = async () => {
-    await fetch("/api/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clearSimplefinToken: true }),
+  const clearToken = () => {
+    if (!window.confirm("Remove the bank connection? Reconnecting needs a new setup token.")) return;
+    void save(async () => {
+      await api("/api/settings", "PATCH", { clearSimplefinToken: true });
+      await reload();
+      return "Bank connection removed.";
     });
-    await loadSettings();
-    showNotice("SimpleFIN token removed.");
   };
 
   if (!data) {
-    return <div className="lf-card p-8 text-center text-sm text-text-muted">Loading settings...</div>;
+    return <LoadState error={error} onRetry={reload} />;
   }
 
   return (
     <div className="space-y-5">
+      {notice}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-text">Settings</h1>
           <p className="text-xs text-text-muted">Appearance, pay schedule, accruals, bank sync, and privacy.</p>
         </div>
-        {message && (
-          <span className="rounded-lg bg-positive-soft px-3 py-1.5 text-xs font-medium text-positive">
-            {message}
-          </span>
-        )}
       </div>
 
       {/* ================= THEME SELECTOR ================= */}
@@ -133,30 +109,17 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-text">Theme Selector</h2>
-            <p className="text-xs text-text-muted">Persisted per user in SQLite with zero flash on load.</p>
+            <p className="text-xs text-text-muted">Saved to your account and used on every device.</p>
           </div>
-          <div className="inline-flex rounded-lg border border-border bg-surface-2 p-0.5">
-            <button
-              type="button"
-              onClick={() => applyAndSaveTheme(theme, "light")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                themeMode === "light" ? "bg-surface text-text shadow-sm" : "text-text-muted hover:text-text"
-              }`}
-            >
-              <Sun className="h-3.5 w-3.5" />
-              Light
-            </button>
-            <button
-              type="button"
-              onClick={() => applyAndSaveTheme(theme, "dark")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                themeMode === "dark" ? "bg-surface text-text shadow-sm" : "text-text-muted hover:text-text"
-              }`}
-            >
-              <Moon className="h-3.5 w-3.5" />
-              Dark
-            </button>
-          </div>
+          <Segmented
+            label="Light or dark"
+            value={themeMode}
+            onChange={(mode) => applyAndSaveTheme(theme, mode)}
+            options={[
+              { id: "light", label: "Light", icon: Sun },
+              { id: "dark", label: "Dark", icon: Moon },
+            ]}
+          />
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -167,6 +130,7 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
               <button
                 key={t.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => applyAndSaveTheme(t.id, themeMode)}
                 className={`rounded-xl border p-3.5 text-left transition ${
                   active
@@ -201,6 +165,19 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
 
       {/* ================= MAIN SETTINGS FORM ================= */}
       <form onSubmit={handleSaveSettings} className="space-y-5">
+        <div className="lf-card space-y-4 p-5">
+          <h2 className="text-sm font-semibold text-text">Profile</h2>
+          <Field label="Display Name" className="max-w-sm">
+            <input
+              required
+              maxLength={60}
+              value={data.displayName}
+              onChange={(e) => setData({ ...data, displayName: e.target.value })}
+              className="lf-input"
+            />
+          </Field>
+        </div>
+
         {/* Pay Schedule */}
         <div className="lf-card p-5 space-y-4">
           <div className="flex items-center gap-1.5">
@@ -211,19 +188,16 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
             />
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Seed Payday / Anchor Date</label>
+            <Field label="Seed Payday / Anchor Date">
               <input
                 type="date"
+                required
                 value={data.settings.seedPayday}
-                onChange={(e) =>
-                  setData({ ...data, settings: { ...data.settings, seedPayday: e.target.value } })
-                }
+                onChange={(e) => setData({ ...data, settings: { ...data.settings, seedPayday: e.target.value } })}
                 className="lf-input"
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Frequency</label>
+            </Field>
+            <Field label="Frequency">
               <select
                 value={data.settings.payFrequency}
                 onChange={(e) =>
@@ -242,9 +216,8 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
                 <option value="semimonthly">Semi-monthly</option>
                 <option value="monthly">Monthly</option>
               </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Period Ending Day</label>
+            </Field>
+            <Field label="Period Ending Day">
               <select
                 value={data.settings.periodEndDayOfWeek}
                 onChange={(e) =>
@@ -255,100 +228,83 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
                 }
                 className="lf-input"
               >
-                {["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map(
-                  (d, idx) => (
-                    <option key={d} value={idx}>
-                      {d}
-                    </option>
-                  )
-                )}
+                {["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((d, idx) => (
+                  <option key={d} value={idx}>
+                    {d}
+                  </option>
+                ))}
               </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Payday Lag (Days)</label>
+            </Field>
+            <Field label="Payday Lag (Days)">
               <NumericInput
                 integerOnly
                 value={data.settings.paydayLagDays}
-                onChange={(v) =>
-                  setData({ ...data, settings: { ...data.settings, paydayLagDays: v } })
-                }
+                onChange={(v) => setData({ ...data, settings: { ...data.settings, paydayLagDays: v } })}
               />
-            </div>
+            </Field>
           </div>
+          <SchedulePreview settings={data.settings} />
         </div>
 
         {/* Rates & Accruals */}
         <div className="lf-card p-5 space-y-4">
           <h2 className="text-sm font-semibold text-text">Rates &amp; Accruals</h2>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Hourly Base Rate ($)</label>
+            <Field label="Hourly Base Rate ($)">
               <NumericInput
                 value={data.settings.hourlyRate}
                 onChange={(v) => setData({ ...data, settings: { ...data.settings, hourlyRate: v } })}
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">OT Multiplier</label>
+            </Field>
+            <Field label="OT Multiplier">
               <NumericInput
                 value={data.settings.otMultiplier}
-                onChange={(v) =>
-                  setData({ ...data, settings: { ...data.settings, otMultiplier: v } })
-                }
+                onChange={(v) => setData({ ...data, settings: { ...data.settings, otMultiplier: v } })}
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Est. Tax Rate (0.24 = 24%)</label>
+            </Field>
+            <Field label="Est. Tax Rate (0.24 = 24%)">
               <NumericInput
                 value={data.settings.estimatedTaxRate}
-                onChange={(v) =>
-                  setData({ ...data, settings: { ...data.settings, estimatedTaxRate: v } })
-                }
+                onChange={(v) => setData({ ...data, settings: { ...data.settings, estimatedTaxRate: v } })}
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Starting Vacation (hrs)</label>
+            </Field>
+            <Field label="Starting Vacation (hrs)">
               <NumericInput
                 value={data.settings.startingVacationHrs}
-                onChange={(v) =>
-                  setData({ ...data, settings: { ...data.settings, startingVacationHrs: v } })
-                }
+                onChange={(v) => setData({ ...data, settings: { ...data.settings, startingVacationHrs: v } })}
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Starting Sick (hrs)</label>
+            </Field>
+            <Field label="Starting Sick (hrs)">
               <NumericInput
                 value={data.settings.startingSickHrs}
-                onChange={(v) =>
-                  setData({ ...data, settings: { ...data.settings, startingSickHrs: v } })
-                }
+                onChange={(v) => setData({ ...data, settings: { ...data.settings, startingSickHrs: v } })}
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Starting Comp (hrs)</label>
+            </Field>
+            <Field label="Starting Comp (hrs)">
               <NumericInput
                 value={data.settings.startingCompHrs}
-                onChange={(v) =>
-                  setData({ ...data, settings: { ...data.settings, startingCompHrs: v } })
-                }
+                onChange={(v) => setData({ ...data, settings: { ...data.settings, startingCompHrs: v } })}
               />
-            </div>
-            <div className="col-span-2">
-              <label className="mb-1 block text-xs text-text-muted">
-                DH Allowance by Year (JSON)
-              </label>
-              <input
-                value={data.settings.dhAllowanceByYearJson}
-                onChange={(e) =>
-                  setData({
-                    ...data,
-                    settings: { ...data.settings, dhAllowanceByYearJson: e.target.value },
-                  })
-                }
-                className="lf-input font-mono text-xs"
+            </Field>
+            <Field label="Vacation Accrual (hrs per period)">
+              <NumericInput
+                value={data.settings.vacationAccrualPerPeriod}
+                onChange={(v) => setData({ ...data, settings: { ...data.settings, vacationAccrualPerPeriod: v } })}
               />
-            </div>
+            </Field>
+            <Field label="Sick Accrual (hrs per period)">
+              <NumericInput
+                value={data.settings.sickAccrualPerPeriod}
+                onChange={(v) => setData({ ...data, settings: { ...data.settings, sickAccrualPerPeriod: v } })}
+              />
+            </Field>
           </div>
+          <HolidayHours
+            json={data.settings.dhAllowanceByYearJson}
+            onChange={(dhAllowanceByYearJson) =>
+              setData({ ...data, settings: { ...data.settings, dhAllowanceByYearJson } })
+            }
+          />
         </div>
 
         {/* Household Privacy & Buffer */}
@@ -358,24 +314,19 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
             <h2 className="text-sm font-semibold text-text">Household Privacy &amp; Buffer</h2>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Checking Safety Buffer ($)</label>
+            <Field label="Checking Safety Buffer ($)">
               <NumericInput
                 value={data.settings.cashBuffer}
                 onChange={(v) => setData({ ...data, settings: { ...data.settings, cashBuffer: v } })}
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Monthly Budget ($)</label>
+            </Field>
+            <Field label="Monthly Budget ($)">
               <NumericInput
                 value={data.settings.monthlyBudget}
-                onChange={(v) =>
-                  setData({ ...data, settings: { ...data.settings, monthlyBudget: v } })
-                }
+                onChange={(v) => setData({ ...data, settings: { ...data.settings, monthlyBudget: v } })}
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-text-muted">Payoff Strategy</label>
+            </Field>
+            <Field label="Payoff Strategy">
               <select
                 value={data.settings.payoffStrategy}
                 onChange={(e) =>
@@ -392,7 +343,7 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
                 <option value="snowball">Snowball (Smallest Balance First)</option>
                 <option value="avalanche">Avalanche (Highest APR First)</option>
               </select>
-            </div>
+            </Field>
           </div>
           <label className="flex items-center gap-2 text-xs text-text">
             <input
@@ -405,7 +356,8 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
                 })
               }
             />
-            Share bank balances, debts &amp; bills in read-only Household Financials (never shares timesheets or pay rates)
+            Share bank balances, debts &amp; bills in read-only Household Financials (never shares timesheets or pay
+            rates)
           </label>
         </div>
 
@@ -416,12 +368,14 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
             <h2 className="text-sm font-semibold text-text">Bank Sync &amp; Backups</h2>
           </div>
           <div className="space-y-2">
-            <label className="block text-xs text-text-muted">
-              SimpleFIN Bridge Setup Token (encrypted at rest with AES-256-GCM)
+            <label htmlFor={tokenId} className="block text-xs text-text-muted">
+              SimpleFIN Bridge Setup Token (stored encrypted on your server)
             </label>
             <div className="flex flex-wrap gap-2">
               <input
+                id={tokenId}
                 type="password"
+                autoComplete="off"
                 value={simplefinInput}
                 onChange={(e) => setSimplefinInput(e.target.value)}
                 placeholder={
@@ -429,7 +383,7 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
                     ? `Configured (${data.settings.simplefinMasked}) — paste to replace`
                     : "Paste SimpleFIN setup token"
                 }
-                className="lf-input flex-1"
+                className="lf-input min-w-[12rem] flex-1"
               />
               {data.settings.simplefinConfigured && (
                 <button type="button" onClick={clearToken} className="lf-btn-secondary text-xs text-negative">
@@ -449,6 +403,7 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
               Export Transactions CSV
             </a>
           </div>
+          <RestoreBackup onRestored={reload} />
           <p className="text-[11px] text-text-muted">
             One-time Google Sheets migration: export any sheet tab as CSV/TSV and paste it under{" "}
             <strong className="text-text">Financial → Spend → Import CSV/OFX</strong>.
@@ -456,11 +411,168 @@ export function SettingsView({ theme, themeMode, onThemeChange }: SettingsViewPr
         </div>
 
         <div className="flex justify-end">
-          <button type="submit" disabled={saving} className="lf-btn-primary px-6">
-            {saving ? "Saving..." : "Save Settings"}
+          <button type="submit" disabled={busy} className="lf-btn-primary px-6">
+            {busy ? "Saving..." : "Save Settings"}
           </button>
         </div>
       </form>
+
+      <PasswordForm />
     </div>
+  );
+}
+
+/** Shows what the pay schedule fields mean in real dates, before they are saved. */
+function SchedulePreview({ settings }: { settings: SettingsPayload["settings"] }) {
+  if (!isRealIsoDate(settings.seedPayday)) return null;
+  const today = todayIsoDate();
+  const year = Number(today.slice(0, 4));
+  const seedYear = Number(settings.seedPayday.slice(0, 4));
+  const current = generatePayPeriods(settings, year - 1, year + 1);
+  const period = findCurrentPayPeriod(current, today);
+  const next = findNextPayday(current, today);
+  const seedIsPayday = generatePayPeriods(settings, seedYear - 1, seedYear + 1).some(
+    (p) => p.payDate === settings.seedPayday
+  );
+  return (
+    <div className="space-y-1 rounded-lg bg-surface-2 px-3 py-2 text-xs text-text">
+      {period && (
+        <p>
+          Current pay period: {formatDateShort(period.startDate)} – {formatDateShort(period.endDate)}
+          {next && <> · Next payday: {formatDateShort(next.payDate)}</>}
+        </p>
+      )}
+      {!seedIsPayday && (
+        <p className="text-warning">
+          {formatDateShort(settings.seedPayday)} is not a payday with these settings. Adjust the period ending day or
+          the payday lag until it is.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function HolidayHours({ json, onChange }: { json: string; onChange: (json: string) => void }) {
+  let hours: Record<string, number> = {};
+  try {
+    hours = JSON.parse(json) as Record<string, number>;
+  } catch {
+    // Damaged value from an older version: start over with an empty list.
+  }
+  const years = Object.keys(hours).sort();
+  const nextYear = years.length > 0 ? Number(years[years.length - 1]) + 1 : Number(todayIsoDate().slice(0, 4));
+  const set = (year: string | number, value: number) => onChange(JSON.stringify({ ...hours, [year]: value }));
+
+  return (
+    <fieldset>
+      <legend className="mb-1 text-xs font-medium text-text-muted">DH (Designated Holiday) hours per year</legend>
+      <div className="flex flex-wrap items-end gap-3">
+        {years.map((year) => (
+          <Field key={year} label={year} className="w-20">
+            <NumericInput value={hours[year]} onChange={(v) => set(year, v)} />
+          </Field>
+        ))}
+        <button
+          type="button"
+          onClick={() => set(nextYear, getDhAllowanceForYear(json, nextYear))}
+          className="lf-btn-secondary text-xs"
+        >
+          Add {nextYear}
+        </button>
+      </div>
+    </fieldset>
+  );
+}
+
+function RestoreBackup({ onRestored }: { onRestored: () => Promise<void> }) {
+  const { notice, busy, save } = useSave();
+  const id = useId();
+
+  const restore = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    const question = `Replace everything in your account with "${file.name}"? Your current debts, bills, transactions and timesheets are deleted. This cannot be undone.`;
+    if (window.confirm(question)) {
+      await save(async () => {
+        const { restored } = await api<{ restored: { transactions: number; debts: number; days: number } }>(
+          "/api/restore",
+          "POST",
+          await file.text()
+        );
+        await onRestored();
+        return `Backup restored: ${restored.transactions} transactions, ${restored.debts} debts and ${restored.days} timesheet days.`;
+      });
+    }
+    input.value = ""; // so the same file can be chosen again
+  };
+
+  return (
+    <div>
+      {notice}
+      <label htmlFor={id} className="mb-1 block text-xs text-text-muted">
+        Restore Backup (.json) — replaces your current data
+      </label>
+      <input
+        id={id}
+        type="file"
+        accept=".json,application/json"
+        disabled={busy}
+        onChange={restore}
+        className="block w-full text-xs text-text-muted file:mr-3 file:rounded-lg file:border file:border-solid file:border-border file:bg-surface-2 file:px-3 file:py-2 file:text-xs file:font-medium file:text-text"
+      />
+    </div>
+  );
+}
+
+function PasswordForm() {
+  const { notice, busy, save } = useSave();
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await save(async () => {
+      await api("/api/auth/password", "POST", { currentPassword, newPassword });
+      return "Password changed. Your other devices are signed out.";
+    });
+    if (!ok) return;
+    setCurrentPassword("");
+    setNewPassword("");
+  };
+
+  return (
+    <form onSubmit={submit} className="lf-card space-y-4 p-5">
+      {notice}
+      <h2 className="text-sm font-semibold text-text">Password</h2>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="Current Password">
+          <input
+            required
+            type="password"
+            autoComplete="current-password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            className="lf-input"
+          />
+        </Field>
+        <Field label="New Password (min 8 characters)">
+          <input
+            required
+            type="password"
+            autoComplete="new-password"
+            minLength={8}
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            className="lf-input"
+          />
+        </Field>
+      </div>
+      <div className="flex justify-end">
+        <button type="submit" disabled={busy} className="lf-btn-primary px-6">
+          Change Password
+        </button>
+      </div>
+    </form>
   );
 }

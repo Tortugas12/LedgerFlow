@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
+  balanceSnapshots,
   bankAccounts,
   debts,
   debtPayments,
@@ -9,42 +10,25 @@ import {
   transactions,
   timesheetPeriods,
   timesheetDays,
+  userSettings,
 } from "@/db/schema";
-import { getSessionUser } from "@/lib/auth";
+import { userRoute } from "@/lib/route";
+import pkg from "../../../../package.json";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: Request) {
-  const user = getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+/** Quotes a cell and defuses text a spreadsheet would run as a formula. */
+const cell = (value: string) => `"${value.replace(/^(?=[=+\-@\t])/, "'").replace(/"/g, '""')}"`;
 
-  const { searchParams } = new URL(req.url);
-  const format = searchParams.get("format") || "json";
+export const GET = userRoute((req, user) => {
   const db = getDb();
-
-  const userAccounts = db.select().from(bankAccounts).where(eq(bankAccounts.userId, user.id)).all();
-  const userDebts = db.select().from(debts).where(eq(debts.userId, user.id)).all();
-  const userPayments = db.select().from(debtPayments).where(eq(debtPayments.userId, user.id)).all();
-  const userBills = db.select().from(recurringBills).where(eq(recurringBills.userId, user.id)).all();
   const userTxs = db.select().from(transactions).where(eq(transactions.userId, user.id)).all();
-  const userPeriods = db
-    .select()
-    .from(timesheetPeriods)
-    .where(eq(timesheetPeriods.userId, user.id))
-    .all();
-  const userDays = db.select().from(timesheetDays).where(eq(timesheetDays.userId, user.id)).all();
 
-  if (format === "csv") {
-    const header = "Date,Merchant,Category,Amount,Account,Source\n";
-    const rows = userTxs
-      .map(
-        (t) =>
-          `${t.txDate},"${t.merchant.replace(/"/g, '""')}","${t.category}",${t.amount},"${t.accountName}",${t.source}`
-      )
-      .join("\n");
-    return new NextResponse(header + rows, {
+  if (new URL(req.url).searchParams.get("format") === "csv") {
+    const rows = userTxs.map((t) =>
+      [t.txDate, cell(t.merchant), cell(t.category), t.amount, cell(t.accountName), t.source].join(",")
+    );
+    return new NextResponse(["Date,Merchant,Category,Amount,Account,Source", ...rows].join("\n"), {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": 'attachment; filename="ledgerflow-transactions.csv"',
@@ -52,18 +36,29 @@ export async function GET(req: Request) {
     });
   }
 
+  const saved = db.select().from(userSettings).where(eq(userSettings.userId, user.id)).get();
+  // The bank connection never leaves the server, even encrypted.
+  const settings: Partial<typeof userSettings.$inferSelect> = { ...saved };
+  delete settings.userId;
+  delete settings.updatedAt;
+  delete settings.simplefinTokenEnc;
+  delete settings.simplefinStatus;
+  delete settings.simplefinLastSyncAt;
+
   const payload = {
     exportedAt: new Date().toISOString(),
     app: "LedgerFlow",
-    version: "1.0.0",
+    version: pkg.version,
     user: { username: user.username, displayName: user.displayName },
-    bankAccounts: userAccounts,
-    debts: userDebts,
-    debtPayments: userPayments,
-    recurringBills: userBills,
+    settings,
+    bankAccounts: db.select().from(bankAccounts).where(eq(bankAccounts.userId, user.id)).all(),
+    balanceSnapshots: db.select().from(balanceSnapshots).where(eq(balanceSnapshots.userId, user.id)).all(),
+    debts: db.select().from(debts).where(eq(debts.userId, user.id)).all(),
+    debtPayments: db.select().from(debtPayments).where(eq(debtPayments.userId, user.id)).all(),
+    recurringBills: db.select().from(recurringBills).where(eq(recurringBills.userId, user.id)).all(),
     transactions: userTxs,
-    timesheetPeriods: userPeriods,
-    timesheetDays: userDays,
+    timesheetPeriods: db.select().from(timesheetPeriods).where(eq(timesheetPeriods.userId, user.id)).all(),
+    timesheetDays: db.select().from(timesheetDays).where(eq(timesheetDays.userId, user.id)).all(),
   };
 
   return new NextResponse(JSON.stringify(payload, null, 2), {
@@ -72,4 +67,4 @@ export async function GET(req: Request) {
       "Content-Disposition": 'attachment; filename="ledgerflow-backup.json"',
     },
   });
-}
+});

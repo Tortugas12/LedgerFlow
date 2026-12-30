@@ -3,7 +3,8 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { recurringBills } from "@/db/schema";
-import { getSessionUser } from "@/lib/auth";
+import { ApiError, parseBody, userRoute } from "@/lib/route";
+import { todayIsoDate } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -12,63 +13,33 @@ const UpdateBillSchema = z.object({
   amount: z.number().min(0).max(1_000_000).optional(),
   dueDay: z.number().int().min(1).max(31).optional(),
   name: z.string().trim().min(1).max(80).optional(),
+  category: z.string().trim().min(1).max(40).optional(),
+  frequency: z.enum(["monthly", "biweekly", "annual"]).optional(),
   autoPay: z.boolean().optional(),
 });
 
-export async function PATCH(
-  req: Request,
-  context: { params: { id: string } }
-) {
-  const user = getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+const owned = (userId: string, id: string) => and(eq(recurringBills.id, id), eq(recurringBills.userId, userId));
 
-  const body = await req.json();
-  const parsed = UpdateBillSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid bill update." }, { status: 400 });
-  }
-
+export const PATCH = userRoute(async (req, user, { id }) => {
   const db = getDb();
-  const existing = db
-    .select({ id: recurringBills.id })
-    .from(recurringBills)
-    .where(and(eq(recurringBills.id, context.params.id), eq(recurringBills.userId, user.id)))
-    .get();
-
-  if (!existing) {
-    return NextResponse.json({ error: "Bill not found." }, { status: 404 });
+  if (!db.select({ id: recurringBills.id }).from(recurringBills).where(owned(user.id, id)).get()) {
+    throw new ApiError(404, "Bill not found.");
   }
-
+  const body = await parseBody(req, UpdateBillSchema, "Those bill details are not valid.");
+  const paid = body.isPaidCurrentPeriod;
   db.update(recurringBills)
-    .set({ ...parsed.data, updatedAt: new Date().toISOString() })
-    .where(eq(recurringBills.id, existing.id))
+    .set({
+      ...body,
+      ...(paid === undefined ? {} : { paidOn: paid ? todayIsoDate() : null }),
+      updatedAt: new Date().toISOString(),
+    })
+    .where(owned(user.id, id))
     .run();
-
   return NextResponse.json({ ok: true });
-}
+});
 
-export async function DELETE(
-  _req: Request,
-  context: { params: { id: string } }
-) {
-  const user = getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-
-  const db = getDb();
-  const existing = db
-    .select({ id: recurringBills.id })
-    .from(recurringBills)
-    .where(and(eq(recurringBills.id, context.params.id), eq(recurringBills.userId, user.id)))
-    .get();
-
-  if (!existing) {
-    return NextResponse.json({ error: "Bill not found." }, { status: 404 });
-  }
-
-  db.delete(recurringBills).where(eq(recurringBills.id, existing.id)).run();
+export const DELETE = userRoute((_req, user, { id }) => {
+  const result = getDb().delete(recurringBills).where(owned(user.id, id)).run();
+  if (result.changes === 0) throw new ApiError(404, "Bill not found.");
   return NextResponse.json({ ok: true });
-}
+});

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { HelpCircle } from "lucide-react";
 
 interface HelpPopoverProps {
@@ -8,41 +8,71 @@ interface HelpPopoverProps {
   content: string;
 }
 
+const WIDTH = 256;
+const MARGIN = 8;
+
 export function HelpPopover({ title, content }: HelpPopoverProps) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<React.CSSProperties | null>(null);
+  const ref = useRef<HTMLSpanElement>(null);
+  const noteId = useId();
+  const open = position !== null;
 
   useEffect(() => {
     if (!open) return;
-    const onOutside = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+    const close = () => setPosition(null);
+    const onPointer = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) close();
     };
-    document.addEventListener("mousedown", onOutside);
-    return () => document.removeEventListener("mousedown", onOutside);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
   }, [open]);
 
+  const toggle = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (open) return setPosition(null);
+    const button = e.currentTarget.getBoundingClientRect();
+    const left = Math.max(MARGIN, Math.min(button.right - WIDTH, window.innerWidth - WIDTH - MARGIN));
+    const below = button.bottom < window.innerHeight * 0.65;
+    setPosition({
+      width: WIDTH,
+      left,
+      ...(below ? { top: button.bottom + 6 } : { bottom: window.innerHeight - button.top + 6 }),
+    });
+  };
+
   return (
-    <div ref={ref} className="relative inline-flex items-center">
+    <span ref={ref} className="inline-flex items-center">
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         aria-label={`Help: ${title}`}
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full text-text-muted transition hover:bg-surface-3 hover:text-text"
+        aria-expanded={open}
+        aria-describedby={open ? noteId : undefined}
+        className="-my-1 inline-flex h-7 w-7 items-center justify-center rounded-full text-text-muted transition hover:bg-surface-3 hover:text-text"
       >
-        <HelpCircle className="h-3.5 w-3.5" />
+        <HelpCircle className="h-4 w-4" />
       </button>
       {open && (
-        <div
-          role="dialog"
-          aria-label={title}
-          className="absolute right-0 top-7 z-40 w-64 rounded-lg border border-border bg-surface p-3 text-left shadow-xl"
+        <span
+          id={noteId}
+          role="note"
+          style={position}
+          className="fixed z-40 block rounded-lg border border-border bg-surface p-3 text-left normal-case tracking-normal shadow-xl"
         >
-          <p className="text-xs font-semibold text-text">{title}</p>
-          <p className="mt-1 text-xs leading-relaxed text-text-muted">{content}</p>
-        </div>
+          <span className="block text-xs font-semibold text-text">{title}</span>
+          <span className="mt-1 block text-xs font-normal leading-relaxed text-text-muted">{content}</span>
+        </span>
       )}
-    </div>
+    </span>
   );
 }

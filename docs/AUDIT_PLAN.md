@@ -114,7 +114,7 @@ Also: query plans, bundle size (home page is 218 KB first load), simultaneous wr
 
 **Offline and PWA.** Install, icons, offline launch of each tab, edits while offline, reconnecting, updating to a new version, cache growth, two users on one device.
 
-**Deployment.** (Needs a running Docker service; none was running in the planning environment.) Docker image build, size and non-root user, volume permissions on Unraid, health check, restart during a write, upgrade with existing data (there is no migration system), CI coverage, version mismatch (`package.json` says 1.0.0, docs say 1.0.1).
+**Deployment.** Docker image build, size and non-root user, volume permissions on Unraid, health check, restart during a write, upgrade with existing data (there is no migration system), CI coverage, version mismatch (`package.json` says 1.0.0, docs say 1.0.1).
 
 **Code and product.** Duplicated logic, oversized components, money stored as floating point, test gaps, and a prioritised list of missing features.
 

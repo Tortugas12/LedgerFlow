@@ -5,6 +5,28 @@ All notable changes to LedgerFlow will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Results of the full audit. See [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md).
+
+### Upgrade notes
+- Everyone must sign in again once. The database is upgraded automatically on first start; back it up first.
+- The container now starts as root only to fix the owner of `/data`, then runs as `nextjs`.
+
+### Added
+- Change your own password, restore a JSON backup, manage bank accounts, edit and delete transactions and bills, undo debt payments, and set leave accruals and yearly DH hours.
+- Regression, upgrade and running-server tests in CI.
+
+### Changed
+- Next.js 15, React 19, Zod 4 and other dependency updates (no known vulnerabilities).
+- Transactions load 200 at a time; heavy pages respond several times faster under load.
+- Members left out of the household no longer see household finances.
+
+### Fixed
+- Sessions end on sign-out and password reset; example secrets are ignored; sign-in attempts are limited.
+- CSV sign detection, duplicate imports, bills that stayed paid, pay-schedule changes, credit cards counted as cash, and debts that can never be paid off.
+- Offline start, Back button, field labels, keyboard focus, colour contrast and phone layout.
+
 ## [1.0.1] - 2026-12-28
 
 ### Added

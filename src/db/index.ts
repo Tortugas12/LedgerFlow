@@ -176,7 +176,36 @@ export function initSchema(sqlite: Database.Database): void {
       external_id TEXT,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+      scope TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+
+    DROP INDEX IF EXISTS idx_timesheet_periods_user_key;
+    CREATE INDEX IF NOT EXISTS idx_timesheet_periods_user_dates ON timesheet_periods(user_id, start_date, end_date);
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_transactions_user_date ON transactions(user_id, tx_date);
+    CREATE INDEX IF NOT EXISTS idx_transactions_user_category ON transactions(user_id, category);
+    CREATE INDEX IF NOT EXISTS idx_transactions_user_external ON transactions(user_id, external_id);
+    CREATE INDEX IF NOT EXISTS idx_bank_accounts_user ON bank_accounts(user_id);
+    CREATE INDEX IF NOT EXISTS idx_balance_snapshots_user_date ON balance_snapshots(user_id, snapshot_date);
+    CREATE INDEX IF NOT EXISTS idx_debts_user ON debts(user_id);
+    CREATE INDEX IF NOT EXISTS idx_debt_payments_debt_date ON debt_payments(debt_id, payment_date);
+    CREATE INDEX IF NOT EXISTS idx_recurring_bills_user ON recurring_bills(user_id);
   `);
+
+  // Upgrade databases created before paid_on existed: remember when each bill was paid.
+  const billColumns = sqlite.prepare("PRAGMA table_info(recurring_bills)").all() as Array<{ name: string }>;
+  if (!billColumns.some((c) => c.name === "paid_on")) {
+    sqlite.transaction(() => {
+      sqlite.exec("ALTER TABLE recurring_bills ADD COLUMN paid_on TEXT");
+      sqlite.exec("UPDATE recurring_bills SET paid_on = substr(updated_at, 1, 10) WHERE is_paid_current_period = 1");
+    })();
+  }
 }
 
 export function getSqlite(): Database.Database {

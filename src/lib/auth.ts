@@ -2,9 +2,10 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { cookies } from "next/headers";
-import { eq } from "drizzle-orm";
+import { promisify } from "util";
+import { and, eq, lt, ne } from "drizzle-orm";
 import { getDb } from "@/db";
-import { appSettings, users } from "@/db/schema";
+import { appSettings, sessions, users } from "@/db/schema";
 
 export const USER_COOKIE_NAME = "lf_session";
 export const ADMIN_COOKIE_NAME = "lf_admin_session";
@@ -15,10 +16,14 @@ let cachedSessionSecret: string | null = null;
 
 function getSessionSecret(): string {
   const fromEnv = (process.env.SESSION_SECRET ?? "").trim();
-  if (fromEnv.length >= 16) {
+  // The placeholder in .env.example is public, so signing with it would let anyone forge a login.
+  if (fromEnv.length >= 16 && !fromEnv.startsWith("change-me")) {
     return fromEnv;
   }
   if (cachedSessionSecret) return cachedSessionSecret;
+  if (fromEnv.length > 0) {
+    console.warn("SESSION_SECRET is too short or still the example value. Using a generated secret instead.");
+  }
 
   const dbPath = process.env.DATABASE_PATH || path.join(process.cwd(), "data", "ledgerflow.db");
   const secretFile = path.join(path.dirname(dbPath), ".session_secret");
@@ -59,8 +64,28 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(actual, expected);
 }
 
+const scryptAsync = promisify<string, string, number, Buffer>(crypto.scrypt);
+
+/** Like hashPassword, but runs off the main thread so sign-ins never stall other requests. */
+export async function hashPasswordAsync(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString("hex");
+  return `scrypt:${salt}:${(await scryptAsync(password, salt, 64)).toString("hex")}`;
+}
+
+const DUMMY_HASH = `scrypt:${"0".repeat(32)}:${"0".repeat(128)}`;
+
+/** Pass null when the account does not exist: the same work is done, so timing reveals nothing. */
+export async function verifyPasswordAsync(password: string, storedHash: string | null): Promise<boolean> {
+  const [scheme, salt, hashHex] = (storedHash ?? DUMMY_HASH).split(":");
+  if (scheme !== "scrypt" || !salt || !hashHex) return false;
+  const expected = Buffer.from(hashHex, "hex");
+  const actual = await scryptAsync(password, salt, expected.length);
+  return storedHash !== null && crypto.timingSafeEqual(actual, expected);
+}
+
 interface SessionPayload {
   sub: string;
+  sid?: string;
   scope: "user" | "admin";
   iat: number;
   exp: number;
@@ -74,15 +99,12 @@ function base64UrlDecode(input: string): string {
   return Buffer.from(input, "base64url").toString("utf8");
 }
 
-export function signSessionToken(sub: string, scope: "user" | "admin"): string {
+export function signSessionToken(sub: string, scope: "user" | "admin", sid?: string): string {
   const now = Math.floor(Date.now() / 1000);
   const ttl = scope === "admin" ? ADMIN_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
-  const payload: SessionPayload = { sub, scope, iat: now, exp: now + ttl };
+  const payload: SessionPayload = { sub, sid, scope, iat: now, exp: now + ttl };
   const data = base64UrlEncode(JSON.stringify(payload));
-  const sig = crypto
-    .createHmac("sha256", getSessionSecret())
-    .update(data)
-    .digest("base64url");
+  const sig = crypto.createHmac("sha256", getSessionSecret()).update(data).digest("base64url");
   return `${data}.${sig}`;
 }
 
@@ -94,10 +116,7 @@ export function verifySessionToken(
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [data, sig] = parts;
-  const expectedSig = crypto
-    .createHmac("sha256", getSessionSecret())
-    .update(data)
-    .digest("base64url");
+  const expectedSig = crypto.createHmac("sha256", getSessionSecret()).update(data).digest("base64url");
   const a = Buffer.from(sig, "utf8");
   const b = Buffer.from(expectedSig, "utf8");
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
@@ -118,46 +137,67 @@ export function shouldUseSecureCookie(): boolean {
   return process.env.COOKIE_SECURE === "true";
 }
 
-export function setUserSessionCookie(userId: string): void {
-  const token = signSessionToken(userId, "user");
-  cookies().set(USER_COOKIE_NAME, token, {
+const COOKIE_FOR = { user: USER_COOKIE_NAME, admin: ADMIN_COOKIE_NAME } as const;
+const ADMIN_SUBJECT = "blind-admin";
+
+async function writeCookie(name: string, value: string, maxAge: number): Promise<void> {
+  (await cookies()).set(name, value, {
     httpOnly: true,
     sameSite: "lax",
     secure: shouldUseSecureCookie(),
     path: "/",
-    maxAge: SESSION_TTL_SECONDS,
+    maxAge,
   });
 }
 
-export function clearUserSessionCookie(): void {
-  cookies().set(USER_COOKIE_NAME, "", {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: shouldUseSecureCookie(),
-    path: "/",
-    maxAge: 0,
-  });
+/** Starts a session that can be ended server-side, and sets its cookie. */
+async function startSession(sub: string, scope: "user" | "admin"): Promise<void> {
+  const db = getDb();
+  const now = new Date();
+  const ttl = scope === "admin" ? ADMIN_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
+  const id = crypto.randomBytes(18).toString("base64url");
+  db.delete(sessions).where(lt(sessions.expiresAt, now.toISOString())).run();
+  db.insert(sessions)
+    .values({
+      id,
+      userId: scope === "user" ? sub : null,
+      scope,
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + ttl * 1000).toISOString(),
+    })
+    .run();
+  await writeCookie(COOKIE_FOR[scope], signSessionToken(sub, scope, id), ttl);
 }
 
-export function setAdminSessionCookie(): void {
-  const token = signSessionToken("blind-admin", "admin");
-  cookies().set(ADMIN_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: shouldUseSecureCookie(),
-    path: "/",
-    maxAge: ADMIN_SESSION_TTL_SECONDS,
-  });
+async function readSession(scope: "user" | "admin"): Promise<SessionPayload | null> {
+  const payload = verifySessionToken((await cookies()).get(COOKIE_FOR[scope])?.value, scope);
+  if (!payload?.sid) return null;
+  const row = getDb()
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(and(eq(sessions.id, payload.sid), eq(sessions.scope, scope)))
+    .get();
+  return row ? payload : null;
 }
 
-export function clearAdminSessionCookie(): void {
-  cookies().set(ADMIN_COOKIE_NAME, "", {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: shouldUseSecureCookie(),
-    path: "/",
-    maxAge: 0,
-  });
+async function endSession(scope: "user" | "admin"): Promise<void> {
+  const payload = await readSession(scope);
+  if (payload?.sid) getDb().delete(sessions).where(eq(sessions.id, payload.sid)).run();
+  await writeCookie(COOKIE_FOR[scope], "", 0);
+}
+
+export const setUserSessionCookie = (userId: string) => startSession(userId, "user");
+export const clearUserSessionCookie = () => endSession("user");
+export const setAdminSessionCookie = () => startSession(ADMIN_SUBJECT, "admin");
+export const clearAdminSessionCookie = () => endSession("admin");
+
+/** Signs a user out everywhere, optionally keeping the session making this request. */
+export async function endUserSessions(userId: string, keepCurrent = false): Promise<void> {
+  const current = keepCurrent ? (await readSession("user"))?.sid : undefined;
+  getDb()
+    .delete(sessions)
+    .where(current ? and(eq(sessions.userId, userId), ne(sessions.id, current)) : eq(sessions.userId, userId))
+    .run();
 }
 
 export interface AuthenticatedUser {
@@ -170,9 +210,8 @@ export interface AuthenticatedUser {
   themeMode: string;
 }
 
-export function getSessionUser(): AuthenticatedUser | null {
-  const token = cookies().get(USER_COOKIE_NAME)?.value;
-  const payload = verifySessionToken(token, "user");
+export async function getSessionUser(): Promise<AuthenticatedUser | null> {
+  const payload = await readSession("user");
   if (!payload) return null;
 
   const db = getDb();
@@ -194,9 +233,8 @@ export function getSessionUser(): AuthenticatedUser | null {
   return row;
 }
 
-export function isAdminAuthenticated(): boolean {
-  const token = cookies().get(ADMIN_COOKIE_NAME)?.value;
-  return verifySessionToken(token, "admin") !== null;
+export async function isAdminAuthenticated(): Promise<boolean> {
+  return (await readSession("admin")) !== null;
 }
 
 export function hasAdminPasswordConfigured(): boolean {
@@ -210,7 +248,7 @@ export function hasAdminPasswordConfigured(): boolean {
   return Boolean(row?.value);
 }
 
-export function verifyAdminPassword(candidate: string): boolean {
+export async function verifyAdminPassword(candidate: string): Promise<boolean> {
   if (!candidate) return false;
   const db = getDb();
   const row = db
@@ -220,7 +258,7 @@ export function verifyAdminPassword(candidate: string): boolean {
     .get();
 
   if (row?.value) {
-    return verifyPassword(candidate, row.value);
+    return verifyPasswordAsync(candidate, row.value);
   }
 
   const envPw = (process.env.ADMIN_PASSWORD ?? "").trim();
@@ -232,9 +270,8 @@ export function verifyAdminPassword(candidate: string): boolean {
   return false;
 }
 
-export function setAdminPasswordHash(plainPassword: string): void {
+export function setAdminPasswordHash(hash: string): void {
   const db = getDb();
-  const hash = hashPassword(plainPassword);
   const now = new Date().toISOString();
   db.insert(appSettings)
     .values({ key: "admin_password_hash", value: hash, updatedAt: now })

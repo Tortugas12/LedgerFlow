@@ -24,7 +24,7 @@ ENV PORT=3080
 ENV HOSTNAME=0.0.0.0
 ENV DATABASE_PATH=/data/ledgerflow.db
 
-RUN apk add --no-cache sqlite libc6-compat \
+RUN apk add --no-cache sqlite libc6-compat su-exec \
   && addgroup --system --gid 1001 nodejs \
   && adduser --system --uid 1001 nextjs \
   && mkdir -p /data && chown -R nextjs:nodejs /data
@@ -33,7 +33,10 @@ COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
-USER nextjs
+COPY docker-entrypoint.sh /usr/local/bin/
+
+# Starts as root only to fix the owner of /data; the entrypoint then switches to the nextjs user.
+ENTRYPOINT ["docker-entrypoint.sh"]
 
 VOLUME ["/data"]
 EXPOSE 3080

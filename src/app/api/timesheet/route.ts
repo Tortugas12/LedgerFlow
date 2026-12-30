@@ -1,33 +1,25 @@
-import crypto from "crypto";
 import { NextResponse } from "next/server";
-import { eq, and } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { userSettings, timesheetPeriods, timesheetDays } from "@/db/schema";
-import { getSessionUser } from "@/lib/auth";
+import { timesheetPeriods, timesheetDays } from "@/db/schema";
 import {
-  generatePayPeriods,
   findCurrentPayPeriod,
   calcPeriodPay,
-  getDhAllowanceForYear,
   groupEarningsByPayDateYear,
-  type PayFrequency,
   type PeriodEarningsRow,
 } from "@/lib/pay-schedule";
+import { isoDateSchema } from "@/lib/schemas";
+import { ApiError, newId, parseBody, userRoute } from "@/lib/route";
+import { loadTimesheet, totalDayHours } from "@/lib/timesheet";
 import { todayIsoDate } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-function uid(prefix: string): string {
-  return `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-}
+const MIN_YEAR = 1970;
+const MAX_YEAR = 2100;
 
-export async function GET(req: Request) {
-  const user = getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-
+export const GET = userRoute((req, user) => {
   const { searchParams } = new URL(req.url);
   const view = searchParams.get("view") || "period"; // period | monthly | yearly
   const requestedPeriod = searchParams.get("periodKey");
@@ -35,105 +27,29 @@ export async function GET(req: Request) {
   const currentYear = Number(today.slice(0, 4));
   const requestedMonth = searchParams.get("month") || today.slice(0, 7);
   const requestedYear = Number(searchParams.get("year") || currentYear);
-
-  const db = getDb();
-  const settings = db
-    .select()
-    .from(userSettings)
-    .where(eq(userSettings.userId, user.id))
-    .get();
-
-  const hourlyRate = settings?.hourlyRate ?? 32.5;
-  const otMultiplier = settings?.otMultiplier ?? 1.5;
-  const estimatedTaxRate = settings?.estimatedTaxRate ?? 0.24;
-  const payFrequency = (settings?.payFrequency as PayFrequency) || "biweekly";
-  const dhJson = settings?.dhAllowanceByYearJson || '{"2026":8,"2027":16,"2028":16}';
-
-  const fromYear = Math.min(currentYear - 1, requestedYear - 1);
-  const toYear = Math.max(currentYear + 1, requestedYear + 1);
-  const periods = generatePayPeriods(
-    {
-      seedPayday: settings?.seedPayday || "2026-01-08",
-      payFrequency,
-      periodEndDayOfWeek: settings?.periodEndDayOfWeek ?? 6,
-      paydayLagDays: settings?.paydayLagDays ?? 5,
-    },
-    fromYear,
-    toYear
-  );
-
-  const savedPeriods = db
-    .select()
-    .from(timesheetPeriods)
-    .where(eq(timesheetPeriods.userId, user.id))
-    .all();
-
-  const allUserDays = db
-    .select()
-    .from(timesheetDays)
-    .where(eq(timesheetDays.userId, user.id))
-    .all();
-
-  const savedPeriodMap = new Map(savedPeriods.map((p) => [p.periodKey, p]));
-  const daysByPeriod = new Map<string, typeof allUserDays>();
-  for (const d of allUserDays) {
-    const arr = daysByPeriod.get(d.periodKey) ?? [];
-    arr.push(d);
-    daysByPeriod.set(d.periodKey, arr);
+  const monthYear = Number(requestedMonth.slice(0, 4));
+  const validYear = (y: number) => Number.isInteger(y) && y >= MIN_YEAR && y <= MAX_YEAR;
+  if (!validYear(requestedYear)) throw new ApiError(400, "Choose a year between 1970 and 2100.");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth) || !validYear(monthYear)) {
+    throw new ApiError(400, "Choose a valid month.");
   }
 
-  // Banked balances
-  const vacUsed = allUserDays.reduce((s, d) => s + d.vacHrs, 0);
-  const sickUsed = allUserDays.reduce((s, d) => s + d.sickHrs, 0);
-  const compEarned = allUserDays.reduce((s, d) => s + d.compEarnedHrs, 0);
-  const compUsed = allUserDays.reduce((s, d) => s + d.compUsedHrs, 0);
-  const dhYear = view === "yearly" ? requestedYear : currentYear;
-  const dhUsedYear = allUserDays
-    .filter((d) => d.workDate.startsWith(String(dhYear)))
-    .reduce((s, d) => s + d.dhHrs, 0);
-  const dhAllowance = getDhAllowanceForYear(dhJson, dhYear);
-  const periodsLogged = daysByPeriod.size;
-
-  const balances = {
-    vacation: Number(
-      ((settings?.startingVacationHrs ?? 80) + periodsLogged * (settings?.vacationAccrualPerPeriod ?? 4.62) - vacUsed).toFixed(2)
-    ),
-    sick: Number(
-      ((settings?.startingSickHrs ?? 64) + periodsLogged * (settings?.sickAccrualPerPeriod ?? 3.69) - sickUsed).toFixed(2)
-    ),
-    comp: Number(((settings?.startingCompHrs ?? 16) + compEarned - compUsed).toFixed(2)),
-    dh: Number(Math.max(0, dhAllowance - dhUsedYear).toFixed(2)),
-    dhAllowance,
-    vacAccrued: Number((periodsLogged * (settings?.vacationAccrualPerPeriod ?? 4.62)).toFixed(2)),
-    sickAccrued: Number((periodsLogged * (settings?.sickAccrualPerPeriod ?? 3.69)).toFixed(2)),
-    vacUsed: Number(vacUsed.toFixed(2)),
-    sickUsed: Number(sickUsed.toFixed(2)),
-    compEarned: Number(compEarned.toFixed(2)),
-    compUsed: Number(compUsed.toFixed(2)),
-    dhUsed: Number(dhUsedYear.toFixed(2)),
-    year: dhYear,
-  };
-
-  const periodOptions = periods.map((p) => ({
-    periodKey: p.periodKey,
-    label: p.label,
-    startDate: p.startDate,
-    endDate: p.endDate,
-    payDate: p.payDate,
-    periodEndYear: p.periodEndYear,
-    payDateYear: p.payDateYear,
-  }));
+  const wanted = view === "monthly" ? monthYear : view === "yearly" ? requestedYear : currentYear;
+  const sheet = loadTimesheet(user.id, Math.min(currentYear, wanted) - 1, Math.max(currentYear, wanted) + 1);
+  const { periods } = sheet;
+  const { hourlyRate, otMultiplier, estimatedTaxRate } = sheet.settings;
+  const balances = sheet.balancesFor(view === "yearly" ? requestedYear : currentYear);
 
   if (view === "monthly") {
     const monthPeriods = periods.filter(
       (p) => p.startDate.startsWith(requestedMonth) || p.endDate.startsWith(requestedMonth)
     );
-    const monthDays = allUserDays.filter((d) => d.workDate.startsWith(requestedMonth));
+    const monthDays = sheet.days.filter((d) => d.workDate.startsWith(requestedMonth));
     const totals = calcPeriodPay(monthDays, hourlyRate, otMultiplier, estimatedTaxRate);
 
     const periodSummaries = monthPeriods.map((p) => {
-      const pDays = daysByPeriod.get(p.periodKey) ?? [];
-      const meta = savedPeriodMap.get(p.periodKey);
+      const pDays = sheet.daysFor(p);
+      const meta = sheet.metaFor(p);
       return {
         periodKey: p.periodKey,
         label: p.label,
@@ -156,8 +72,8 @@ export async function GET(req: Request) {
 
   if (view === "yearly") {
     const earningRows: PeriodEarningsRow[] = periods.map((p) => {
-      const pDays = daysByPeriod.get(p.periodKey) ?? [];
-      const meta = savedPeriodMap.get(p.periodKey);
+      const pDays = sheet.daysFor(p);
+      const meta = sheet.metaFor(p);
       const calc = calcPeriodPay(pDays, hourlyRate, otMultiplier, estimatedTaxRate, meta?.actualNetOverride);
       return {
         periodKey: p.periodKey,
@@ -183,7 +99,7 @@ export async function GET(req: Request) {
     const monthlyBreakdown = Array.from({ length: 12 }, (_, idx) => {
       const mm = String(idx + 1).padStart(2, "0");
       const key = `${requestedYear}-${mm}`;
-      const mDays = allUserDays.filter((d) => d.workDate.startsWith(key));
+      const mDays = sheet.days.filter((d) => d.workDate.startsWith(key));
       const calc = calcPeriodPay(mDays, hourlyRate, otMultiplier, estimatedTaxRate);
       return {
         month: key,
@@ -208,12 +124,10 @@ export async function GET(req: Request) {
 
   // Default: single Pay Period view
   const selected =
-    periods.find((p) => p.periodKey === requestedPeriod) ??
-    findCurrentPayPeriod(periods, today) ??
-    periods[0];
+    periods.find((p) => p.periodKey === requestedPeriod) ?? findCurrentPayPeriod(periods, today) ?? periods[0];
 
-  const meta = selected ? savedPeriodMap.get(selected.periodKey) : undefined;
-  const existingDays = selected ? (daysByPeriod.get(selected.periodKey) ?? []) : [];
+  const meta = selected ? sheet.metaFor(selected) : undefined;
+  const existingDays = selected ? sheet.daysFor(selected) : [];
   const dayMap = new Map(existingDays.map((d) => [d.workDate, d]));
 
   const days = (selected?.days ?? []).map((workDate) => {
@@ -232,13 +146,7 @@ export async function GET(req: Request) {
     };
   });
 
-  const summary = calcPeriodPay(
-    days,
-    hourlyRate,
-    otMultiplier,
-    estimatedTaxRate,
-    meta?.actualNetOverride
-  );
+  const summary = calcPeriodPay(days, hourlyRate, otMultiplier, estimatedTaxRate, meta?.actualNetOverride);
 
   return NextResponse.json({
     view: "period",
@@ -259,149 +167,102 @@ export async function GET(req: Request) {
     summary,
     days,
     balances,
-    periodOptions,
+    periodOptions: periods.map((p) => ({
+      periodKey: p.periodKey,
+      label: p.label,
+      startDate: p.startDate,
+      endDate: p.endDate,
+      payDate: p.payDate,
+    })),
     rates: { hourlyRate, otMultiplier, estimatedTaxRate },
   });
-}
+});
+
+const hours = z.number().min(0).max(24);
 
 const SaveDaySchema = z.object({
   action: z.literal("save_day"),
-  periodKey: z.string().min(4),
-  workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  regHrs: z.number().min(0).max(24),
-  otHrs: z.number().min(0).max(24),
-  sickHrs: z.number().min(0).max(24),
-  compEarnedHrs: z.number().min(0).max(24),
-  compUsedHrs: z.number().min(0).max(24),
-  vacHrs: z.number().min(0).max(24),
-  dhHrs: z.number().min(0).max(24),
-  otherHrs: z.number().min(0).max(24),
+  workDate: isoDateSchema,
+  regHrs: hours,
+  otHrs: hours,
+  sickHrs: hours,
+  compEarnedHrs: hours,
+  compUsedHrs: hours,
+  vacHrs: hours,
+  dhHrs: hours,
+  otherHrs: hours,
   note: z.string().max(240).optional().default(""),
 });
 
 const SavePeriodMetaSchema = z.object({
   action: z.literal("save_period_meta"),
-  periodKey: z.string().min(4),
-  periodEndYear: z.number().int(),
-  periodNumber: z.number().int(),
-  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  payDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  payDateYear: z.number().int(),
-  actualNetOverride: z.number().nullable(),
+  periodKey: z.string().regex(/^\d{4}-\d{1,2}$/),
+  actualNetOverride: z.number().min(0).max(1_000_000).nullable(),
   note: z.string().max(500).optional().default(""),
 });
 
-export async function PATCH(req: Request) {
-  const user = getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+const UpdateSchema = z.discriminatedUnion("action", [SaveDaySchema, SavePeriodMetaSchema]);
+
+function saveDay(userId: string, input: z.infer<typeof SaveDaySchema>): void {
+  const { workDate, regHrs, otHrs, sickHrs, compEarnedHrs, compUsedHrs, vacHrs, dhHrs, otherHrs, note } = input;
+  const values = { regHrs, otHrs, sickHrs, compEarnedHrs, compUsedHrs, vacHrs, dhHrs, otherHrs, note };
+  const total = totalDayHours(values);
+  if (total > 24) throw new ApiError(400, `That adds up to ${Number(total.toFixed(2))} hours. A day has 24.`);
+
+  const db = getDb();
+  if (total === 0 && values.note.trim() === "") {
+    // An empty day is the same as no entry; keeping it would still earn leave for the period.
+    db.delete(timesheetDays)
+      .where(and(eq(timesheetDays.userId, userId), eq(timesheetDays.workDate, workDate)))
+      .run();
+    return;
   }
-
-  try {
-    const body = await req.json();
-    const db = getDb();
-    const now = new Date().toISOString();
-
-    if (body?.action === "save_day") {
-      const parsed = SaveDaySchema.safeParse(body);
-      if (!parsed.success) {
-        return NextResponse.json({ error: "Invalid day hours input." }, { status: 400 });
-      }
-      const d = parsed.data;
-      const existing = db
-        .select({ id: timesheetDays.id })
-        .from(timesheetDays)
-        .where(and(eq(timesheetDays.userId, user.id), eq(timesheetDays.workDate, d.workDate)))
-        .get();
-
-      if (existing) {
-        db.update(timesheetDays)
-          .set({
-            periodKey: d.periodKey,
-            regHrs: d.regHrs,
-            otHrs: d.otHrs,
-            sickHrs: d.sickHrs,
-            compEarnedHrs: d.compEarnedHrs,
-            compUsedHrs: d.compUsedHrs,
-            vacHrs: d.vacHrs,
-            dhHrs: d.dhHrs,
-            otherHrs: d.otherHrs,
-            note: d.note,
-            updatedAt: now,
-          })
-          .where(eq(timesheetDays.id, existing.id))
-          .run();
-      } else {
-        db.insert(timesheetDays)
-          .values({
-            id: uid("td"),
-            userId: user.id,
-            periodKey: d.periodKey,
-            workDate: d.workDate,
-            regHrs: d.regHrs,
-            otHrs: d.otHrs,
-            sickHrs: d.sickHrs,
-            compEarnedHrs: d.compEarnedHrs,
-            compUsedHrs: d.compUsedHrs,
-            vacHrs: d.vacHrs,
-            dhHrs: d.dhHrs,
-            otherHrs: d.otherHrs,
-            note: d.note,
-            updatedAt: now,
-          })
-          .run();
-      }
-      return NextResponse.json({ ok: true });
-    }
-
-    if (body?.action === "save_period_meta") {
-      const parsed = SavePeriodMetaSchema.safeParse(body);
-      if (!parsed.success) {
-        return NextResponse.json({ error: "Invalid period override input." }, { status: 400 });
-      }
-      const p = parsed.data;
-      const existing = db
-        .select({ id: timesheetPeriods.id })
-        .from(timesheetPeriods)
-        .where(
-          and(eq(timesheetPeriods.userId, user.id), eq(timesheetPeriods.periodKey, p.periodKey))
-        )
-        .get();
-
-      if (existing) {
-        db.update(timesheetPeriods)
-          .set({
-            actualNetOverride: p.actualNetOverride,
-            note: p.note,
-            updatedAt: now,
-          })
-          .where(eq(timesheetPeriods.id, existing.id))
-          .run();
-      } else {
-        db.insert(timesheetPeriods)
-          .values({
-            id: uid("tp"),
-            userId: user.id,
-            periodKey: p.periodKey,
-            periodEndYear: p.periodEndYear,
-            periodNumber: p.periodNumber,
-            startDate: p.startDate,
-            endDate: p.endDate,
-            payDate: p.payDate,
-            payDateYear: p.payDateYear,
-            actualNetOverride: p.actualNetOverride,
-            note: p.note,
-            updatedAt: now,
-          })
-          .run();
-      }
-      return NextResponse.json({ ok: true });
-    }
-
-    return NextResponse.json({ error: "Unknown timesheet action." }, { status: 400 });
-  } catch (err) {
-    console.error("Timesheet update error:", err);
-    return NextResponse.json({ error: "Failed to save timesheet changes." }, { status: 500 });
-  }
+  const year = Number(workDate.slice(0, 4));
+  const periodKey = loadTimesheet(userId, year, year + 1).periodForDate(workDate)?.periodKey ?? "";
+  const row = { ...values, periodKey, updatedAt: new Date().toISOString() };
+  db.insert(timesheetDays)
+    .values({ id: newId("td"), userId, workDate, ...row })
+    .onConflictDoUpdate({ target: [timesheetDays.userId, timesheetDays.workDate], set: row })
+    .run();
 }
+
+function savePeriodMeta(userId: string, input: z.infer<typeof SavePeriodMetaSchema>): void {
+  const year = Number(input.periodKey.slice(0, 4));
+  const sheet = loadTimesheet(userId, year, year);
+  const period = sheet.periods.find((p) => p.periodKey === input.periodKey);
+  if (!period) throw new ApiError(404, "That pay period no longer exists. Reload and try again.");
+
+  const db = getDb();
+  const existing = sheet.metaFor(period);
+  const values = {
+    actualNetOverride: input.actualNetOverride,
+    note: input.note,
+    updatedAt: new Date().toISOString(),
+  };
+  if (existing) {
+    db.update(timesheetPeriods).set(values).where(eq(timesheetPeriods.id, existing.id)).run();
+    return;
+  }
+  const { periodKey, periodEndYear, periodNumber, startDate, endDate, payDate, payDateYear } = period;
+  db.insert(timesheetPeriods)
+    .values({
+      id: newId("tp"),
+      userId,
+      periodKey,
+      periodEndYear,
+      periodNumber,
+      startDate,
+      endDate,
+      payDate,
+      payDateYear,
+      ...values,
+    })
+    .run();
+}
+
+export const PATCH = userRoute(async (req, user) => {
+  const input = await parseBody(req, UpdateSchema, "Those timesheet values are not valid.");
+  if (input.action === "save_day") saveDay(user.id, input);
+  else savePeriodMeta(user.id, input);
+  return NextResponse.json({ ok: true });
+});
