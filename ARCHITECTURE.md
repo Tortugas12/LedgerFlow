@@ -4,10 +4,10 @@ This document describes the architecture, data model, security boundaries, and d
 
 ## High-Level Stack
 
-- **Framework:** Next.js 14 App Router (`output: "standalone"`), React 18, TypeScript 5
+- **Framework:** Next.js 15 App Router (`output: "standalone"`), React 19, TypeScript 5
 - **Styling:** Tailwind CSS 3 with CSS custom properties for runtime theme switching
-- **Charts:** Recharts 2 (`ProgressGraphs.tsx` and `FinancialView.tsx`)
-- **Validation:** Zod 3 across API route handlers
+- **Charts:** Recharts 2 (`ProgressGraphs.tsx`, `SpendTab.tsx` and `SnowballTab.tsx`)
+- **Validation:** Zod 4 across API route handlers
 - **Database:** SQLite via `better-sqlite3` and Drizzle ORM (`src/db/index.ts`, `src/db/schema.ts`)
 - **Deployment:** Single non-root Alpine container (`node:22-alpine`, user `nextjs:nodejs`, port `3080`, persistent `/data` volume)
 - **Network Model:** Private Tailscale-only access (`tailscale serve` HTTPS or Unraid Tailscale container integration); never exposed to the public WAN
@@ -42,14 +42,15 @@ Defined in [`src/db/schema.ts`](src/db/schema.ts). All user-owned tables referen
 |---|---|---|
 | `app_settings` | Instance-wide key/value config | Stores `admin_password_hash` (`scrypt`) |
 | `users` | Account identity & UI preferences | `username` (unique), `displayName`, `passwordHash` (`scrypt`), `isActive`, `isHouseholdMember`, `theme`, `themeMode` |
+| `sessions` | Signed-in devices | Deleted on sign-out, password change or reset, so a copied cookie stops working |
 | `user_settings` | Per-user schedule, rates, strategy & SimpleFIN | Pay schedule (`seedPayday`, `payFrequency`, `periodEndDayOfWeek`, `paydayLagDays`), rates/accruals, `cashBuffer`, `payoffStrategy`, `shareInHousehold`, `simplefinTokenEnc` |
-| `timesheet_periods` | Pay period overrides & metadata | Unique `(userId, periodKey)`; stores `periodEndYear`, `periodNumber`, `startDate`, `endDate`, `payDate`, `payDateYear`, `actualNetOverride`, `note` |
+| `timesheet_periods` | Pay period overrides & metadata | Matched to the schedule by dates, not by period number; stores `periodEndYear`, `periodNumber`, `startDate`, `endDate`, `payDate`, `payDateYear`, `actualNetOverride`, `note` |
 | `timesheet_days` | Daily hours entries | Unique `(userId, workDate)`; stores `regHrs`, `otHrs`, `sickHrs`, `compEarnedHrs`, `compUsedHrs`, `vacHrs`, `dhHrs`, `otherHrs`, `note` |
 | `bank_accounts` | Checking, savings, cash, HYSA balances | Tracks `accountType`, `institution`, `balance`, optional `externalId` |
 | `balance_snapshots` | Historical balance points for graphs | Tracks `snapshotDate`, `checkingTotal`, `savingsTotal`, `debtTotal` |
 | `debts` | Active/inactive debt accounts | Tracks `originalBalance`, `currentBalance`, `minPayment`, `apr`, `dueDay`, `sortOrder`, `isActive` |
 | `debt_payments` | Per-debt payment history | References `debts.id`; stores `paymentDate`, `amount`, `balanceAfter` |
-| `recurring_bills` | Recurring bills tracker | Tracks `category`, `amount`, `dueDay`, `frequency`, `isPaidCurrentPeriod`, `autoPay` |
+| `recurring_bills` | Recurring bills tracker | Tracks `category`, `amount`, `dueDay`, `frequency`, `paidOn` (the bill is due again when a new cycle starts), `autoPay` |
 | `transactions` | Spend & inflow ledger | Positive `amount` = outflow, negative = inflow; `source` in `manual \| csv \| ofx \| simplefin` |
 
 ---
@@ -62,8 +63,10 @@ Implemented in [`src/lib/auth.ts`](src/lib/auth.ts):
 - **Session cookies:** HMAC-SHA256 signed tokens (`<base64urlPayload>.<base64urlSig>`) verified with `crypto.timingSafeEqual`:
   - User cookie: `lf_session` (`scope: "user"`, 14-day TTL)
   - Admin cookie: `lf_admin_session` (`scope: "admin"`, 4-hour TTL)
+- **Server-side sessions:** each token also names a row in `sessions`; without that row the cookie is refused.
+- **Request guard:** [`src/lib/route.ts`](src/lib/route.ts) wraps every route with the session check, a cross-site check and input validation. Password attempts are limited in `src/lib/throttle.ts`.
 - **Cookie flags:** `httpOnly: true`, `sameSite: "lax"`, `secure: COOKIE_SECURE === "true"`.
-- **Secret resolution:** Uses `SESSION_SECRET` (recommended 64-char hex via `openssl rand -hex 32`). If unset in local dev, falls back to a persisted 0600 file at `.session_secret` alongside the SQLite database.
+- **Secret resolution:** Uses `SESSION_SECRET` (recommended 64-char hex via `openssl rand -hex 32`). If unset, or left at the example value, falls back to a persisted 0600 file at `.session_secret` alongside the SQLite database.
 - **Blind Admin Console (`/admin`, `/api/admin/*`):**
   - Strictly scoped to `lf_admin_session`; user sessions cannot call admin routes and admin sessions cannot read user financial/timesheet routes.
   - [`GET /api/admin/users`](src/app/api/admin/users/route.ts) explicitly selects only `id`, `username`, `displayName`, `isActive`, `isHouseholdMember`, `createdAt`, `updatedAt`, and `lastLoginAt`.
@@ -134,16 +137,16 @@ Implemented in [`src/lib/themes.ts`](src/lib/themes.ts) and [`src/app/globals.cs
 
 Implemented in [`public/sw.js`](public/sw.js):
 
-- **Precache (`ledgerflow-static-v1`):** `/`, `/manifest.json`, `/icon.svg`, `/icon-maskable.svg`.
+- **Precache (`ledgerflow-static-v2`):** `/`, `/manifest.json`, `/icon.svg`, `/icon-maskable.svg`.
 - **Static assets (`/_next/static/*`):** Stale-while-revalidate.
 - **Auth & Admin routes (`/api/auth/*`, `/api/admin/*`):** **Never cached** — always bypass the service worker cache.
-- **Read-only API GETs (`/api/*`):** Network-first; successful `200` responses are cached in `ledgerflow-api-v1` as an offline fallback snapshot.
+- **Read-only API GETs (`/api/*`):** Network-first; successful `200` responses are cached in `ledgerflow-api-v2` as an offline fallback snapshot.
 - **Mutations (`POST` / `PUT` / `PATCH` / `DELETE`):** Bypass caching completely and fail gracefully when offline.
 
 ---
 
 ## Runtime Configuration & Container Hardening
 
-- Runs as non-root `nextjs` (UID 1001) on port `3080` with `HEALTHCHECK` against `/api/health`.
+- `docker-entrypoint.sh` starts as root to give `/data` to `nextjs`, then drops root with `su-exec`. The app runs as `nextjs` (UID 1001) on port `3080` with `HEALTHCHECK` against `/api/health`.
 - Unraid template (`unraid/ledgerflow.xml`) passes `--security-opt no-new-privileges:true` and binds persistent storage to `/mnt/user/appdata/ledgerflow:/data`.
 - Runtime secrets (`SESSION_SECRET`, `LEDGERFLOW_ENCRYPTION_KEY`, `ADMIN_PASSWORD`) live strictly in Unraid / `.env` — never in GitHub Actions secrets or source control.

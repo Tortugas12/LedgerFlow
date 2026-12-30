@@ -29,10 +29,7 @@ export interface SnowballPlan {
   rows: SnowballRow[];
 }
 
-export function sortDebtsByStrategy(
-  debts: DebtInput[],
-  strategy: "snowball" | "avalanche"
-): DebtInput[] {
+export function sortDebtsByStrategy(debts: DebtInput[], strategy: "snowball" | "avalanche"): DebtInput[] {
   return [...debts].sort((a, b) => {
     if (strategy === "avalanche") {
       if (b.apr !== a.apr) return b.apr - a.apr;
@@ -61,27 +58,18 @@ export function calculateSnowballPlan(
     active.reduce((sum, d) => sum + Math.min(d.minPayment, d.currentBalance), 0).toFixed(2)
   );
   const computedPool = Math.max(0, cashAvailable - buffer - totalMinPayments);
-  const extraPool = Number(
-    (extraOverride !== undefined ? Math.max(0, extraOverride) : computedPool).toFixed(2)
-  );
+  const extraPool = Number((extraOverride !== undefined ? Math.max(0, extraOverride) : computedPool).toFixed(2));
 
   let remainingExtra = extraPool;
   const rows: SnowballRow[] = active.map((d) => {
     const baseMin = Math.min(d.minPayment, d.currentBalance);
     const roomAfterMin = Math.max(0, d.currentBalance - baseMin);
-    const extraApplied =
-      remainingExtra > 0 ? Number(Math.min(remainingExtra, roomAfterMin).toFixed(2)) : 0;
+    const extraApplied = remainingExtra > 0 ? Number(Math.min(remainingExtra, roomAfterMin).toFixed(2)) : 0;
     remainingExtra = Number(Math.max(0, remainingExtra - extraApplied).toFixed(2));
     const suggestedPayment = Number((baseMin + extraApplied).toFixed(2));
-    const remainingAfterSuggested = Number(
-      Math.max(0, d.currentBalance - suggestedPayment).toFixed(2)
-    );
+    const remainingAfterSuggested = Number(Math.max(0, d.currentBalance - suggestedPayment).toFixed(2));
     const status: SnowballRow["status"] =
-      remainingAfterSuggested <= 0.005
-        ? "paid_off"
-        : extraApplied > 0
-          ? "target"
-          : "minimum";
+      remainingAfterSuggested <= 0.005 ? "paid_off" : extraApplied > 0 ? "target" : "minimum";
     return {
       debtId: d.id,
       name: d.name,
@@ -112,6 +100,8 @@ export interface PayoffCurvePoint {
 }
 
 export interface PayoffProjection {
+  /** False when payments never clear the debt within 30 years; debtFreeDate is then meaningless. */
+  paidOff: boolean;
   monthsToPayoff: number;
   debtFreeDate: string; // YYYY-MM-DD
   totalInterestPaid: number;
@@ -142,6 +132,7 @@ export function projectPayoff(
   const totalStart = balances.reduce((s, d) => s + d.bal, 0);
   if (totalStart <= 0.005) {
     return {
+      paidOff: true,
       monthsToPayoff: 0,
       debtFreeDate: startDateIso,
       totalInterestPaid: 0,
@@ -149,8 +140,7 @@ export function projectPayoff(
     };
   }
 
-  const fixedMonthlyBudget =
-    balances.reduce((s, d) => s + d.minPayment, 0) + Math.max(0, monthlyExtraPayment);
+  const fixedMonthlyBudget = balances.reduce((s, d) => s + d.minPayment, 0) + Math.max(0, monthlyExtraPayment);
 
   const curve: PayoffCurvePoint[] = [
     {
@@ -226,6 +216,7 @@ export function projectPayoff(
   const debtFreeDate = `${endDt.getUTCFullYear()}-${String(endDt.getUTCMonth() + 1).padStart(2, "0")}-01`;
 
   return {
+    paidOff: balances.reduce((s, d) => s + d.bal, 0) <= 0.01,
     monthsToPayoff: month,
     debtFreeDate,
     totalInterestPaid: Number(totalInterest.toFixed(2)),

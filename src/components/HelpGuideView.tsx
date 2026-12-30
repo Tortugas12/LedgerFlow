@@ -12,7 +12,7 @@ const HELP_ARTICLES = [
   {
     category: "Privacy & Security",
     title: "Blind Admin Console",
-    body: "The Admin Console is protected by a separate Admin password and only exposes account lifecycle actions (create, edit, deactivate, reset password, delete). It strictly returns zero financial or timesheet data for any user.",
+    body: "The Admin Console is protected by a separate Admin password and only exposes account lifecycle actions (create, edit, deactivate, reset password, delete). It strictly returns zero financial or timesheet data for any user. Resetting a password signs that person out on every device.",
   },
   {
     category: "Timesheet",
@@ -27,7 +27,7 @@ const HELP_ARTICLES = [
   {
     category: "Timesheet",
     title: "DH (Designated Holiday) Allowance",
-    body: "DH allowances are configurable per year in Settings → Rates & Accruals. By default, 2026 provides 8.0 hours and 2027+ provides 16.0 hours.",
+    body: "DH hours are set per year in Settings → Rates & Accruals. Years without an entry use 8 hours up to 2026 and 16 hours from 2027.",
   },
   {
     category: "Snowball",
@@ -37,12 +37,32 @@ const HELP_ARTICLES = [
   {
     category: "Bank Sync & Imports",
     title: "SimpleFIN Bridge & CSV/OFX Import",
-    body: "SimpleFIN Bridge setup tokens are encrypted at rest with AES-256-GCM using LEDGERFLOW_ENCRYPTION_KEY. You can also import CSV, TSV (including Google Sheets exports), or OFX files locally with zero external bank connection.",
+    body: "SimpleFIN Bridge setup tokens work once, and the connection is encrypted on your server. Without a bank connection you can import CSV, TSV (including Google Sheets exports) or OFX files. LedgerFlow works out whether your bank writes purchases as plus or minus; if it guesses wrong, choose the right option in the import window. Importing the same file twice adds nothing.",
   },
   {
     category: "Offline PWA",
     title: "Offline Viewing over Tailscale",
-    body: "Install LedgerFlow to your phone or desktop home screen. Static assets and recent read-only GET snapshots are cached locally so you can view balances offline; changes require reaching your Unraid server over Tailscale.",
+    body: "Install LedgerFlow to your home screen over HTTPS. The screens you have opened are saved on the device, so you can read them without a connection. A banner tells you when you are looking at a saved copy. Changes need your server. Signing out removes the saved copy.",
+  },
+  {
+    category: "Privacy & Security",
+    title: "Changing Your Password",
+    body: "Change it in Settings → Password. Your other devices are signed out. If you forgot it, the person with the Admin password can set a new one. After several wrong passwords, sign-in pauses for a short time.",
+  },
+  {
+    category: "Timesheet",
+    title: "How Leave Is Earned",
+    body: "Each pay period with logged hours earns the vacation and sick hours set in Settings → Rates & Accruals. Clearing every hour on a day removes that day, so it earns nothing.",
+  },
+  {
+    category: "Financial",
+    title: "Bills, Payments & Graphs",
+    body: "A paid bill becomes due again when its next cycle starts: each month, every 14 days, or each year. A payment logged by mistake can be removed under the debt's History. Graphs add a point on each day a balance changes.",
+  },
+  {
+    category: "Bank Sync & Imports",
+    title: "Backup & Restore",
+    body: "Settings → Export JSON Backup saves all of your own data except the bank connection. Restore Backup replaces everything in your account with the file you choose, and changes nothing if the file is damaged.",
   },
   {
     category: "Input Rules",
@@ -59,9 +79,7 @@ export function HelpGuideView() {
     if (!q) return HELP_ARTICLES;
     return HELP_ARTICLES.filter(
       (a) =>
-        a.title.toLowerCase().includes(q) ||
-        a.body.toLowerCase().includes(q) ||
-        a.category.toLowerCase().includes(q)
+        a.title.toLowerCase().includes(q) || a.body.toLowerCase().includes(q) || a.category.toLowerCase().includes(q)
     );
   }, [query]);
 
@@ -69,7 +87,9 @@ export function HelpGuideView() {
     <div className="space-y-4">
       <div>
         <h1 className="text-xl font-bold tracking-tight text-text">Help &amp; Guide</h1>
-        <p className="text-xs text-text-muted">Searchable reference for LedgerFlow features, privacy rules, and Unraid self-hosting.</p>
+        <p className="text-xs text-text-muted">
+          Searchable reference for LedgerFlow features, privacy rules, and Unraid self-hosting.
+        </p>
       </div>
 
       <div className="relative max-w-md">
@@ -78,6 +98,7 @@ export function HelpGuideView() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search help topics..."
+          aria-label="Search help topics"
           className="lf-input pl-9"
         />
       </div>
@@ -85,9 +106,7 @@ export function HelpGuideView() {
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {filtered.map((item) => (
           <div key={item.title} className="lf-card p-4">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-accent">
-              {item.category}
-            </span>
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-accent">{item.category}</span>
             <h3 className="mt-1 text-sm font-semibold text-text">{item.title}</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-text-muted">{item.body}</p>
           </div>

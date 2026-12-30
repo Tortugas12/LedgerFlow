@@ -11,6 +11,14 @@ export function formatCurrency(value: number, showDecimals = true): string {
 
 export function formatCurrencyCompact(value: number): string {
   const abs = Math.abs(value);
+  if (abs >= 1_000_000) {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: "USD",
+      notation: "compact",
+      maximumFractionDigits: 1,
+    }).format(value);
+  }
   if (abs >= 1000) {
     const k = (value / 1000).toFixed(abs >= 10000 ? 0 : 1);
     return `$${k}k`;

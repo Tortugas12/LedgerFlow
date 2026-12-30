@@ -1,36 +1,53 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import {
-  Home,
-  Clock,
-  Wallet,
-  Menu,
-  Settings,
-  HelpCircle,
-  Shield,
-  LogOut,
-  WifiOff,
-  X,
-  TrendingUp,
-} from "lucide-react";
+import { Home, Clock, Wallet, Menu, Settings, HelpCircle, Shield, LogOut, WifiOff, TrendingUp } from "lucide-react";
 import { HomeView } from "@/components/HomeView";
 import { TimesheetView } from "@/components/TimesheetView";
 import { FinancialView } from "@/components/FinancialView";
 import { SettingsView } from "@/components/SettingsView";
 import { HelpGuideView } from "@/components/HelpGuideView";
 import { AdminConsoleView } from "@/components/AdminConsoleView";
+import { Modal } from "@/components/Modal";
+import { ErrorNote, Field } from "@/components/ui";
+import {
+  api,
+  CONNECTION,
+  enableOffline,
+  finishPendingSignOut,
+  forgetUser,
+  recallUser,
+  rememberUser,
+  SESSION_ENDED,
+  signOut,
+  type SessionUser,
+} from "@/lib/client";
 import { sanitizeTheme, sanitizeThemeMode, type ThemeId, type ThemeMode } from "@/lib/themes";
 
-interface SessionUser {
-  id: string;
-  username: string;
-  displayName: string;
-  theme: string;
-  themeMode: string;
-}
-
 type ActiveSection = "home" | "timesheet" | "financial" | "settings" | "help" | "admin";
+
+const SECTIONS: Array<{
+  id: ActiveSection;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  main: boolean;
+}> = [
+  { id: "home", label: "Home", icon: Home, main: true },
+  { id: "timesheet", label: "Timesheet", icon: Clock, main: true },
+  { id: "financial", label: "Financial", icon: Wallet, main: true },
+  { id: "settings", label: "Settings", icon: Settings, main: false },
+  { id: "help", label: "Help & Guide", icon: HelpCircle, main: false },
+  { id: "admin", label: "Admin Console", icon: Shield, main: false },
+];
+const MAIN_SECTIONS = SECTIONS.filter((s) => s.main);
+const MORE_SECTIONS = SECTIONS.filter((s) => !s.main);
+
+const RECHECK_MS = 20_000;
+
+function sectionFromHash(): ActiveSection {
+  const id = window.location.hash.slice(1);
+  return SECTIONS.find((s) => s.id === id)?.id ?? "home";
+}
 
 export function LedgerFlowApp() {
   const [initializing, setInitializing] = useState(true);
@@ -44,13 +61,13 @@ export function LedgerFlowApp() {
   const [active, setActive] = useState<ActiveSection>("home");
   const [moreOpen, setMoreOpen] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
 
-  // Login form state
+  // Sign-in and first-run setup forms
   const [loginUsername, setLoginUsername] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [authError, setAuthError] = useState("");
-
-  // First-run Setup Wizard state
+  const [submitting, setSubmitting] = useState(false);
   const [setupUsername, setSetupUsername] = useState("");
   const [setupDisplayName, setSetupDisplayName] = useState("");
   const [setupPassword, setSetupPassword] = useState("");
@@ -60,111 +77,148 @@ export function LedgerFlowApp() {
   const applyTheme = useCallback((nextTheme: ThemeId, nextMode: ThemeMode) => {
     setTheme(nextTheme);
     setThemeMode(nextMode);
-    if (typeof document !== "undefined") {
-      document.documentElement.setAttribute("data-theme", nextTheme);
-      document.documentElement.setAttribute("data-mode", nextMode);
-    }
+    document.documentElement.setAttribute("data-theme", nextTheme);
+    document.documentElement.setAttribute("data-mode", nextMode);
     try {
       localStorage.setItem("lf_theme", nextTheme);
       localStorage.setItem("lf_theme_mode", nextMode);
     } catch {
-      // ignore storage quota errors
+      // Storage is full or blocked; the theme still applies until the page closes.
     }
   }, []);
 
+  const showUser = useCallback(
+    (next: SessionUser) => {
+      setUser(next);
+      rememberUser(next);
+      applyTheme(sanitizeTheme(next.theme), sanitizeThemeMode(next.themeMode));
+    },
+    [applyTheme]
+  );
+
   const checkStatus = useCallback(async () => {
-    setInitializing(true);
     try {
-      const res = await fetch("/api/auth/status", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        setNeedsSetup(Boolean(data.needsSetup));
-        if (data.user) {
-          setUser(data.user);
-          applyTheme(sanitizeTheme(data.user.theme), sanitizeThemeMode(data.user.themeMode));
-        } else {
-          setUser(null);
-        }
+      await finishPendingSignOut();
+      const data = await api<{ needsSetup: boolean; user: SessionUser | null }>("/api/auth/status");
+      setNeedsSetup(data.needsSetup);
+      if (data.user) showUser(data.user);
+      else {
+        setUser(null);
+        await forgetUser();
       }
     } catch {
+      // Server unreachable: open with what this device saved for the last signed-in user.
       setIsOffline(true);
+      const saved = recallUser();
+      if (saved) setUser(saved);
     } finally {
       setInitializing(false);
     }
-  }, [applyTheme]);
+  }, [showUser]);
 
   useEffect(() => {
-    checkStatus();
+    setActive(sectionFromHash());
+    void checkStatus();
+    void enableOffline();
   }, [checkStatus]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    setIsOffline(!navigator.onLine);
-    const goOnline = () => setIsOffline(false);
-    const goOffline = () => setIsOffline(true);
-    window.addEventListener("online", goOnline);
-    window.addEventListener("offline", goOffline);
-
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => {
-        // non-fatal if SW registration fails in dev HTTP
-      });
-    }
+    const onHash = () => setActive(sectionFromHash());
+    const onConnection = (e: Event) => setIsOffline(!(e as CustomEvent<boolean>).detail);
+    const onOffline = () => setIsOffline(true);
+    const onSessionEnded = () => {
+      setUser(null);
+      setMoreOpen(false);
+      setAuthError("Your session has ended. Please sign in again.");
+      void forgetUser();
+    };
+    window.addEventListener("hashchange", onHash);
+    window.addEventListener(CONNECTION, onConnection);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener(SESSION_ENDED, onSessionEnded);
     return () => {
-      window.removeEventListener("online", goOnline);
-      window.removeEventListener("offline", goOffline);
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener(CONNECTION, onConnection);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener(SESSION_ENDED, onSessionEnded);
     };
   }, []);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError("");
-    const res = await fetch("/api/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: loginUsername, password: loginPassword }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setAuthError(data.error || "Sign in failed.");
-      return;
-    }
-    setUser(data.user);
-    setLoginPassword("");
-    applyTheme(sanitizeTheme(data.user.theme), sanitizeThemeMode(data.user.themeMode));
-    setActive("home");
+  // While offline, look for the server now and then. Once it is back, show live data again,
+  // unless a form is open and would lose what was typed.
+  useEffect(() => {
+    if (!isOffline) return;
+    const recheck = async () => {
+      const reachable = await fetch("/api/health", { cache: "no-store" }).then(
+        (r) => r.ok,
+        () => false
+      );
+      if (!reachable) return;
+      setIsOffline(false);
+      await checkStatus();
+      if (!document.querySelector("[role=dialog]")) setRefreshKey((k) => k + 1);
+    };
+    const timer = setInterval(recheck, RECHECK_MS);
+    window.addEventListener("online", recheck);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", recheck);
+    };
+  }, [isOffline, checkStatus]);
+
+  const navigate = (target: ActiveSection) => {
+    // The address changes too, so the phone's Back button moves between screens instead of leaving.
+    if (sectionFromHash() !== target) window.location.hash = target;
+    setActive(target);
+    setMoreOpen(false);
   };
 
-  const handleSetup = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitAuth = async (url: string, body: unknown) => {
+    if (submitting) return;
+    setSubmitting(true);
     setAuthError("");
-    const res = await fetch("/api/auth/setup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        username: setupUsername,
-        displayName: setupDisplayName,
-        password: setupPassword,
-        adminPassword: setupAdminPassword,
-        loadDemoData: setupDemoData,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setAuthError(data.error || "Setup failed.");
-      return;
+    try {
+      const data = await api<{ user: SessionUser }>(url, "POST", body);
+      await forgetUser(); // whoever used this device before must not leak into this account
+      setNeedsSetup(false);
+      setLoginPassword("");
+      setSetupPassword("");
+      setSetupAdminPassword("");
+      navigate("home");
+      showUser(data.user);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Sign in failed.");
+    } finally {
+      setSubmitting(false);
     }
-    setNeedsSetup(false);
-    setUser(data.user);
-    applyTheme(sanitizeTheme(data.user.theme), sanitizeThemeMode(data.user.themeMode));
-    setActive("home");
+  };
+
+  const handleLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitAuth("/api/auth/login", { username: loginUsername, password: loginPassword });
+  };
+
+  const handleSetup = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitAuth("/api/auth/setup", {
+      username: setupUsername,
+      displayName: setupDisplayName,
+      password: setupPassword,
+      adminPassword: setupAdminPassword,
+      loadDemoData: setupDemoData,
+    });
   };
 
   const handleLogout = async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
+    const signedOut = await signOut();
     setUser(null);
-    setMoreOpen(false);
-    setActive("home");
+    navigate("home");
+    await forgetUser();
+    setAuthError(
+      signedOut
+        ? ""
+        : "Saved data was removed from this device. The server could not be reached, so sign-out finishes the next time you connect."
+    );
   };
 
   if (initializing) {
@@ -190,66 +244,56 @@ export function LedgerFlowApp() {
             </div>
           </div>
 
-          {authError && (
-            <p className="mb-3 rounded-lg bg-negative-soft px-3 py-2 text-xs text-negative">{authError}</p>
-          )}
+          <ErrorNote>{authError}</ErrorNote>
 
           <form onSubmit={handleSetup} className="space-y-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-text-muted">Your Username</label>
+            <Field label="Your Username">
               <input
                 required
                 value={setupUsername}
                 onChange={(e) => setSetupUsername(e.target.value)}
                 className="lf-input"
-                placeholder="rob"
+                placeholder="alex"
+                autoCapitalize="none"
+                autoComplete="username"
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-text-muted">Display Name</label>
+            </Field>
+            <Field label="Display Name">
               <input
                 required
                 value={setupDisplayName}
                 onChange={(e) => setSetupDisplayName(e.target.value)}
                 className="lf-input"
-                placeholder="Rob"
+                placeholder="Alex"
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-text-muted">
-                User Password (min 8 characters)
-              </label>
+            </Field>
+            <Field label="User Password (min 8 characters)">
               <input
                 required
                 type="password"
+                autoComplete="new-password"
                 minLength={8}
                 value={setupPassword}
                 onChange={(e) => setSetupPassword(e.target.value)}
                 className="lf-input"
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-text-muted">
-                Separate Blind Admin Password (min 8 characters)
-              </label>
+            </Field>
+            <Field label="Separate Blind Admin Password (min 8 characters)">
               <input
                 required
                 type="password"
+                autoComplete="new-password"
                 minLength={8}
                 value={setupAdminPassword}
                 onChange={(e) => setSetupAdminPassword(e.target.value)}
                 className="lf-input"
               />
-            </div>
+            </Field>
             <label className="flex items-center gap-2 pt-1 text-xs text-text">
-              <input
-                type="checkbox"
-                checked={setupDemoData}
-                onChange={(e) => setSetupDemoData(e.target.checked)}
-              />
+              <input type="checkbox" checked={setupDemoData} onChange={(e) => setSetupDemoData(e.target.checked)} />
               Seed sample demo debts, transactions &amp; timesheet entries
             </label>
-            <button type="submit" className="lf-btn-primary w-full py-2.5">
+            <button type="submit" disabled={submitting} className="lf-btn-primary w-full py-2.5">
               Initialize LedgerFlow
             </button>
           </form>
@@ -283,24 +327,21 @@ export function LedgerFlowApp() {
             </div>
           </div>
 
-          {authError && (
-            <p className="mb-3 rounded-lg bg-negative-soft px-3 py-2 text-xs text-negative">{authError}</p>
-          )}
+          <ErrorNote>{authError}</ErrorNote>
 
           <form onSubmit={handleLogin} className="space-y-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-text-muted">Username</label>
+            <Field label="Username">
               <input
                 required
                 autoComplete="username"
+                autoCapitalize="none"
                 value={loginUsername}
                 onChange={(e) => setLoginUsername(e.target.value)}
                 className="lf-input"
                 placeholder="username"
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-text-muted">Password</label>
+            </Field>
+            <Field label="Password">
               <input
                 required
                 type="password"
@@ -310,8 +351,8 @@ export function LedgerFlowApp() {
                 className="lf-input"
                 placeholder="••••••••"
               />
-            </div>
-            <button type="submit" className="lf-btn-primary w-full py-2.5">
+            </Field>
+            <button type="submit" disabled={submitting} className="lf-btn-primary w-full py-2.5">
               Sign In
             </button>
           </form>
@@ -332,29 +373,37 @@ export function LedgerFlowApp() {
   }
 
   // ================= AUTHENTICATED SHELL =================
-  const mainTabs: Array<{ id: ActiveSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: "home", label: "Home", icon: Home },
-    { id: "timesheet", label: "Timesheet", icon: Clock },
-    { id: "financial", label: "Financial", icon: Wallet },
-  ];
-
-  const navigate = (target: ActiveSection) => {
-    setActive(target);
-    setMoreOpen(false);
-  };
+  const railButton = ({ id, label, icon: Icon }: (typeof SECTIONS)[number]) => (
+    <button
+      key={id}
+      type="button"
+      aria-current={active === id ? "page" : undefined}
+      onClick={() => navigate(id)}
+      className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
+        active === id ? "bg-accent text-accent-text" : "text-text-muted hover:bg-surface-2 hover:text-text"
+      }`}
+    >
+      <Icon className="h-4 w-4" />
+      {label}
+    </button>
+  );
 
   return (
-    <div className="min-h-screen bg-bg text-text min-[960px]:flex">
-      {/* Offline Banner */}
+    <div className="safe-top safe-sides min-h-screen bg-bg text-text min-[960px]:flex">
       {isOffline && (
-        <div className="fixed left-0 right-0 top-0 z-50 flex items-center justify-center gap-2 bg-warning px-3 py-1.5 text-xs font-semibold text-black">
-          <WifiOff className="h-3.5 w-3.5" />
-          Offline — showing cached read-only snapshots. Edits require Tailscale access.
+        <div
+          role="status"
+          className="safe-top fixed inset-x-0 top-0 z-40 border-b border-border bg-surface-3 text-xs font-semibold text-text"
+        >
+          <p className="flex items-center justify-center gap-2 px-3 py-1.5">
+            <WifiOff className="h-3.5 w-3.5 shrink-0" />
+            Offline — showing the last saved copy. Changes need a connection to your server.
+          </p>
         </div>
       )}
 
       {/* Desktop Left Sidebar Rail (>= 960px) */}
-      <aside className="hidden min-[960px]:flex min-[960px]:w-60 min-[960px]:flex-col min-[960px]:border-r min-[960px]:border-border min-[960px]:bg-surface min-[960px]:sticky min-[960px]:top-0 min-[960px]:h-screen">
+      <aside className="hidden min-[960px]:sticky min-[960px]:top-0 min-[960px]:flex min-[960px]:h-screen min-[960px]:w-60 min-[960px]:shrink-0 min-[960px]:flex-col min-[960px]:border-r min-[960px]:border-border min-[960px]:bg-surface">
         <div className="flex items-center gap-2.5 border-b border-border px-4 py-4">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-accent-text">
             <TrendingUp className="h-4 w-4" />
@@ -365,65 +414,10 @@ export function LedgerFlowApp() {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
-          {mainTabs.map((tab) => {
-            const Icon = tab.icon;
-            const isCurrent = active === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => navigate(tab.id)}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
-                  isCurrent
-                    ? "bg-accent text-accent-text"
-                    : "text-text-muted hover:bg-surface-2 hover:text-text"
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                {tab.label}
-              </button>
-            );
-          })}
-
+        <nav aria-label="Main" className="flex-1 space-y-1 overflow-y-auto p-3">
+          {MAIN_SECTIONS.map(railButton)}
           <div className="my-3 border-t border-border" />
-
-          <button
-            type="button"
-            onClick={() => navigate("settings")}
-            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
-              active === "settings"
-                ? "bg-accent text-accent-text"
-                : "text-text-muted hover:bg-surface-2 hover:text-text"
-            }`}
-          >
-            <Settings className="h-4 w-4" />
-            Settings
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate("help")}
-            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
-              active === "help"
-                ? "bg-accent text-accent-text"
-                : "text-text-muted hover:bg-surface-2 hover:text-text"
-            }`}
-          >
-            <HelpCircle className="h-4 w-4" />
-            Help &amp; Guide
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate("admin")}
-            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
-              active === "admin"
-                ? "bg-accent text-accent-text"
-                : "text-text-muted hover:bg-surface-2 hover:text-text"
-            }`}
-          >
-            <Shield className="h-4 w-4" />
-            Admin Console
-          </button>
+          {MORE_SECTIONS.map(railButton)}
         </nav>
 
         <div className="border-t border-border p-3">
@@ -438,23 +432,28 @@ export function LedgerFlowApp() {
         </div>
       </aside>
 
-      {/* Main Content */}
       <main
-        className={`flex-1 px-4 pb-24 pt-5 min-[960px]:px-8 min-[960px]:pb-10 min-[960px]:pt-7 ${
-          isOffline ? "pt-12" : ""
+        className={`min-w-0 flex-1 px-4 pb-24 min-[960px]:px-8 min-[960px]:pb-10 ${
+          isOffline ? "pt-14" : "pt-5 min-[960px]:pt-7"
         }`}
       >
-        <div className="mx-auto max-w-6xl">
-          {active === "home" && (
-            <HomeView onJumpToTimesheet={() => navigate("timesheet")} />
-          )}
+        <div key={refreshKey} className="mx-auto max-w-6xl">
+          {active === "home" && <HomeView onJumpToTimesheet={() => navigate("timesheet")} />}
           {active === "timesheet" && <TimesheetView />}
           {active === "financial" && <FinancialView />}
           {active === "settings" && (
             <SettingsView
               theme={theme}
               themeMode={themeMode}
-              onThemeChange={applyTheme}
+              onThemeChange={(nextTheme, nextMode) => {
+                applyTheme(nextTheme, nextMode);
+                rememberUser({ ...user, theme: nextTheme, themeMode: nextMode });
+              }}
+              onDisplayNameChange={(displayName) => {
+                const next = { ...user, displayName, theme, themeMode };
+                setUser(next);
+                rememberUser(next);
+              }}
             />
           )}
           {active === "help" && <HelpGuideView />}
@@ -463,32 +462,31 @@ export function LedgerFlowApp() {
       </main>
 
       {/* Mobile Compact Bottom Navigation Bar (< 960px) */}
-      <nav className="safe-bottom fixed bottom-0 left-0 right-0 z-40 border-t border-border bg-surface/95 backdrop-blur min-[960px]:hidden">
+      <nav
+        aria-label="Main"
+        className="safe-bottom safe-sides fixed bottom-0 left-0 right-0 z-30 border-t border-border bg-surface min-[960px]:hidden"
+      >
         <div className="grid grid-cols-4 gap-1 px-2 pt-1.5">
-          {mainTabs.map((tab) => {
-            const Icon = tab.icon;
-            const isCurrent = active === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => navigate(tab.id)}
-                className={`flex flex-col items-center justify-center rounded-lg py-1.5 text-[11px] font-medium transition ${
-                  isCurrent ? "text-accent" : "text-text-muted"
-                }`}
-              >
-                <Icon className="h-5 w-5" />
-                <span className="mt-0.5 truncate">{tab.label}</span>
-              </button>
-            );
-          })}
+          {MAIN_SECTIONS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-current={active === id ? "page" : undefined}
+              onClick={() => navigate(id)}
+              className={`flex flex-col items-center justify-center rounded-lg py-1.5 text-[11px] font-medium transition ${
+                active === id ? "text-accent" : "text-text-muted"
+              }`}
+            >
+              <Icon className="h-5 w-5" />
+              <span className="mt-0.5 truncate">{label}</span>
+            </button>
+          ))}
           <button
             type="button"
+            aria-haspopup="dialog"
             onClick={() => setMoreOpen(true)}
             className={`flex flex-col items-center justify-center rounded-lg py-1.5 text-[11px] font-medium transition ${
-              active === "settings" || active === "help" || active === "admin"
-                ? "text-accent"
-                : "text-text-muted"
+              MORE_SECTIONS.some((s) => s.id === active) ? "text-accent" : "text-text-muted"
             }`}
           >
             <Menu className="h-5 w-5" />
@@ -497,65 +495,33 @@ export function LedgerFlowApp() {
         </div>
       </nav>
 
-      {/* Mobile More / Menu Drawer */}
-      {moreOpen && (
-        <div className="fixed inset-0 z-50 flex items-end bg-black/60 min-[960px]:hidden" onClick={() => setMoreOpen(false)}>
-          <div
-            className="safe-bottom w-full rounded-t-2xl border-t border-border bg-surface p-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+      <Modal open={moreOpen} onClose={() => setMoreOpen(false)} title={user.displayName} subtitle={`@${user.username}`}>
+        <div className="space-y-1">
+          {MORE_SECTIONS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => navigate(id)}
+              className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-text hover:bg-surface-2"
+            >
+              <Icon className="h-4 w-4 text-accent" />
+              {label}
+            </button>
+          ))}
+          <div className="my-2 border-t border-border" />
+          <button
+            type="button"
+            onClick={() => {
+              setMoreOpen(false);
+              void handleLogout();
+            }}
+            className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-negative hover:bg-negative-soft"
           >
-            <div className="mb-3 flex items-center justify-between border-b border-border pb-2.5">
-              <div>
-                <p className="text-sm font-bold text-text">{user.displayName}</p>
-                <p className="text-xs text-text-muted">@{user.username}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMoreOpen(false)}
-                className="rounded-lg p-1.5 text-text-muted hover:bg-surface-2"
-                aria-label="Close menu"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="space-y-1">
-              <button
-                type="button"
-                onClick={() => navigate("settings")}
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-text hover:bg-surface-2"
-              >
-                <Settings className="h-4 w-4 text-accent" />
-                Settings
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate("help")}
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-text hover:bg-surface-2"
-              >
-                <HelpCircle className="h-4 w-4 text-info" />
-                Help &amp; Guide
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate("admin")}
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-text hover:bg-surface-2"
-              >
-                <Shield className="h-4 w-4 text-warning" />
-                Admin Console
-              </button>
-              <div className="my-2 border-t border-border" />
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-negative hover:bg-negative-soft"
-              >
-                <LogOut className="h-4 w-4" />
-                Sign Out
-              </button>
-            </div>
-          </div>
+            <LogOut className="h-4 w-4" />
+            Sign Out
+          </button>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

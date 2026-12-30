@@ -1,61 +1,35 @@
-import crypto from "crypto";
 import { NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { bankAccounts, transactions, userSettings } from "@/db/schema";
-import { getSessionUser } from "@/lib/auth";
+import { guessAccountType, recordSnapshot } from "@/lib/balances";
 import { decryptSecret } from "@/lib/crypto";
-import { fetchSimpleFinAccounts } from "@/lib/simplefin";
+import { inferCategory } from "@/lib/imports";
+import { ApiError, newId, roundMoney, userRoute } from "@/lib/route";
+import { fetchSimpleFinAccounts, type SimpleFinAccount } from "@/lib/simplefin";
 
 export const dynamic = "force-dynamic";
 
-export async function POST() {
-  const user = getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
+const DAY_MS = 86_400_000;
+const FIRST_SYNC_DAYS = 90; // SimpleFIN's own limit
+const OVERLAP_DAYS = 14; // banks post late, so look back a little on every sync
 
-  const db = getDb();
-  const settings = db
-    .select()
-    .from(userSettings)
-    .where(eq(userSettings.userId, user.id))
-    .get();
-
-  if (!settings?.simplefinTokenEnc) {
-    return NextResponse.json(
-      { error: "No SimpleFIN Bridge token configured. Add one in Settings → Bank Sync." },
-      { status: 400 }
-    );
-  }
-
-  try {
-    const accessUrl = decryptSecret(settings.simplefinTokenEnc);
-    const remoteAccounts = await fetchSimpleFinAccounts(accessUrl);
-    const now = new Date().toISOString();
-    let importedTx = 0;
-
-    for (const acct of remoteAccounts) {
-      const existingAcct = db
-        .select()
-        .from(bankAccounts)
-        .where(and(eq(bankAccounts.userId, user.id), eq(bankAccounts.externalId, acct.id)))
-        .get();
-
-      if (existingAcct) {
-        db.update(bankAccounts)
-          .set({ balance: acct.balance, updatedAt: now })
-          .where(eq(bankAccounts.id, existingAcct.id))
-          .run();
-      } else {
-        const lower = acct.name.toLowerCase();
-        const type = lower.includes("saving") || lower.includes("hysa") ? "savings" : "checking";
-        db.insert(bankAccounts)
+function saveAccounts(userId: string, accounts: SimpleFinAccount[], now: string): number {
+  return getDb().transaction((tx) => {
+    let imported = 0;
+    for (const acct of accounts) {
+      const updated = tx
+        .update(bankAccounts)
+        .set({ balance: acct.balance, updatedAt: now })
+        .where(and(eq(bankAccounts.userId, userId), eq(bankAccounts.externalId, acct.id)))
+        .run();
+      if (updated.changes === 0) {
+        tx.insert(bankAccounts)
           .values({
-            id: `acct_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
-            userId: user.id,
+            id: newId("acct"),
+            userId,
             name: acct.name,
-            accountType: type,
+            accountType: guessAccountType(acct.name),
             institution: acct.orgName || "SimpleFIN",
             balance: acct.balance,
             externalId: acct.id,
@@ -64,53 +38,72 @@ export async function POST() {
           .run();
       }
 
-      for (const tx of acct.transactions) {
-        const dup = db
-          .select({ id: transactions.id })
+      for (const t of acct.transactions) {
+        // Transaction IDs are unique only within an account. Rows from older versions hold the bare ID.
+        const externalId = `${acct.id}:${t.id}`;
+        const known = tx
+          .select({ externalId: transactions.externalId, accountName: transactions.accountName })
           .from(transactions)
-          .where(and(eq(transactions.userId, user.id), eq(transactions.externalId, tx.id)))
-          .get();
-        if (dup) continue;
-
-        const dt = new Date((tx.posted || Date.now() / 1000) * 1000);
-        const txDate = dt.toISOString().slice(0, 10);
-        const amtNum = Number(tx.amount) || 0;
-        db.insert(transactions)
+          .where(and(eq(transactions.userId, userId), inArray(transactions.externalId, [externalId, t.id])))
+          .all()
+          .some((row) => row.externalId === externalId || row.accountName === acct.name);
+        if (known) continue;
+        const merchant = (t.payee || t.description || "SimpleFIN").slice(0, 120);
+        tx.insert(transactions)
           .values({
-            id: `tx_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
-            userId: user.id,
-            txDate,
-            merchant: (tx.payee || tx.description || "SimpleFIN").slice(0, 120),
-            description: (tx.description || "").slice(0, 200),
-            category: amtNum > 0 ? "Income" : "Uncategorized",
-            amount: Number((-amtNum).toFixed(2)),
+            id: newId("tx"),
+            userId,
+            txDate: new Date(t.posted * 1000).toISOString().slice(0, 10),
+            merchant,
+            description: t.description.slice(0, 200),
+            category: t.amount > 0 ? "Income" : inferCategory(`${merchant} ${t.description}`),
+            amount: t.amount === 0 ? 0 : roundMoney(-t.amount),
             accountName: acct.name,
             source: "simplefin",
-            externalId: tx.id,
+            externalId,
             createdAt: now,
           })
           .run();
-        importedTx += 1;
+        imported += 1;
       }
     }
-
-    db.update(userSettings)
-      .set({ simplefinLastSyncAt: now, simplefinStatus: "connected", updatedAt: now })
-      .where(eq(userSettings.userId, user.id))
-      .run();
-
-    return NextResponse.json({
-      ok: true,
-      accountsSynced: remoteAccounts.length,
-      transactionsImported: importedTx,
-      lastSyncAt: now,
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "SimpleFIN sync failed";
-    db.update(userSettings)
-      .set({ simplefinStatus: "error", updatedAt: new Date().toISOString() })
-      .where(eq(userSettings.userId, user.id))
-      .run();
-    return NextResponse.json({ error: message }, { status: 502 });
-  }
+    return imported;
+  });
 }
+
+export const POST = userRoute(async (_req, user) => {
+  const db = getDb();
+  const settings = db.select().from(userSettings).where(eq(userSettings.userId, user.id)).get();
+  if (!settings?.simplefinTokenEnc) {
+    throw new ApiError(400, "No SimpleFIN Bridge token configured. Add one in Settings → Bank Sync.");
+  }
+  const setStatus = (values: Partial<typeof userSettings.$inferInsert>) =>
+    db.update(userSettings).set(values).where(eq(userSettings.userId, user.id)).run();
+
+  try {
+    let accessUrl: string;
+    try {
+      accessUrl = decryptSecret(settings.simplefinTokenEnc);
+    } catch {
+      throw new ApiError(
+        502,
+        "The saved bank connection cannot be read, usually because LEDGERFLOW_ENCRYPTION_KEY changed. Add a new setup token in Settings."
+      );
+    }
+    const since = settings.simplefinLastSyncAt
+      ? Math.max(
+          Date.parse(settings.simplefinLastSyncAt) - OVERLAP_DAYS * DAY_MS,
+          Date.now() - FIRST_SYNC_DAYS * DAY_MS
+        )
+      : Date.now() - FIRST_SYNC_DAYS * DAY_MS;
+    const accounts = await fetchSimpleFinAccounts(accessUrl, new Date(since));
+    const now = new Date().toISOString();
+    const transactionsImported = saveAccounts(user.id, accounts, now);
+    recordSnapshot(user.id);
+    setStatus({ simplefinLastSyncAt: now, simplefinStatus: "connected", updatedAt: now });
+    return NextResponse.json({ ok: true, accountsSynced: accounts.length, transactionsImported, lastSyncAt: now });
+  } catch (err) {
+    setStatus({ simplefinStatus: "error" });
+    throw err;
+  }
+});

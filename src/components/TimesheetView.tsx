@@ -1,10 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
 import { NumericInput } from "@/components/NumericInput";
 import { HelpPopover } from "@/components/HelpPopover";
 import { Modal } from "@/components/Modal";
+import { Field, LoadState, Segmented, useSave } from "@/components/ui";
+import { api, useApi } from "@/lib/client";
 import {
   formatCurrency,
   formatDateMonthDay,
@@ -141,112 +143,65 @@ interface YearlyData {
   };
 }
 
+const clampYear = (year: number) => Math.min(2100, Math.max(1970, year));
+
 export function TimesheetView() {
   const [subTab, setSubTab] = useState<"period" | "monthly" | "yearly">("period");
-  const [selectedPeriodKey, setSelectedPeriodKey] = useState<string>("");
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => todayIsoDate().slice(0, 7));
-  const [selectedYear, setSelectedYear] = useState<number>(() => Number(todayIsoDate().slice(0, 4)));
+  const [selectedPeriodKey, setSelectedPeriodKey] = useState(""); // empty = the current period
+  const [selectedMonth, setSelectedMonth] = useState(() => todayIsoDate().slice(0, 7));
+  const [selectedYear, setSelectedYear] = useState(() => Number(todayIsoDate().slice(0, 4)));
 
-  const [periodData, setPeriodData] = useState<PeriodData | null>(null);
-  const [monthlyData, setMonthlyData] = useState<MonthlyData | null>(null);
-  const [yearlyData, setYearlyData] = useState<YearlyData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const query =
+    subTab === "period"
+      ? `view=period${selectedPeriodKey ? `&periodKey=${selectedPeriodKey}` : ""}`
+      : subTab === "monthly"
+        ? `view=monthly&month=${selectedMonth}`
+        : `view=yearly&year=${selectedYear}`;
+  const { data, error, reload } = useApi<PeriodData | MonthlyData | YearlyData>(`/api/timesheet?${query}`);
+  const periodData = data?.view === "period" ? data : null;
+  const monthlyData = data?.view === "monthly" ? data : null;
+  const yearlyData = data?.view === "yearly" ? data : null;
+  const period = periodData?.period ?? null;
+  const { notice, busy, save } = useSave();
 
+  const periodSelectId = useId();
   const [overrideOpen, setOverrideOpen] = useState(false);
   const [overrideVal, setOverrideVal] = useState(0);
   const [overrideNote, setOverrideNote] = useState("");
-  const [savingMeta, setSavingMeta] = useState(false);
-
   const [editingDay, setEditingDay] = useState<TimesheetDay | null>(null);
-  const [savingDay, setSavingDay] = useState(false);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const qs = new URLSearchParams({ view: subTab });
-      if (subTab === "period" && selectedPeriodKey) qs.set("periodKey", selectedPeriodKey);
-      if (subTab === "monthly") qs.set("month", selectedMonth);
-      if (subTab === "yearly") qs.set("year", String(selectedYear));
-
-      const res = await fetch(`/api/timesheet?${qs.toString()}`, { cache: "no-store" });
-      if (!res.ok) return;
-      const json = await res.json();
-      if (subTab === "period") {
-        setPeriodData(json);
-        if (json.period) {
-          if (!selectedPeriodKey) setSelectedPeriodKey(json.period.periodKey);
-          setOverrideVal(json.period.actualNetOverride ?? 0);
-          setOverrideNote(json.period.note ?? "");
-        }
-      } else if (subTab === "monthly") {
-        setMonthlyData(json);
-      } else {
-        setYearlyData(json);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [subTab, selectedPeriodKey, selectedMonth, selectedYear]);
-
+  // Refill the paystub form when another period, or a newly saved value, arrives.
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    setOverrideVal(period?.actualNetOverride ?? 0);
+    setOverrideNote(period?.note ?? "");
+  }, [period?.periodKey, period?.actualNetOverride, period?.note]);
 
   const handleSaveDay = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingDay || !periodData?.period) return;
-    setSavingDay(true);
-    try {
-      const res = await fetch("/api/timesheet", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "save_day",
-          periodKey: periodData.period.periodKey,
-          ...editingDay,
-        }),
-      });
-      if (res.ok) {
-        setEditingDay(null);
-        await loadData();
-      }
-    } finally {
-      setSavingDay(false);
-    }
+    const ok = await save(async () => {
+      await api("/api/timesheet", "PATCH", { action: "save_day", ...editingDay });
+      await reload();
+      return "Day saved.";
+    });
+    if (ok) setEditingDay(null);
   };
 
-  const handleSaveMeta = async (clearOverride = false) => {
-    if (!periodData?.period) return;
-    setSavingMeta(true);
-    try {
-      const res = await fetch("/api/timesheet", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "save_period_meta",
-          periodKey: periodData.period.periodKey,
-          periodEndYear: periodData.period.periodEndYear,
-          periodNumber: periodData.period.periodNumber,
-          startDate: periodData.period.startDate,
-          endDate: periodData.period.endDate,
-          payDate: periodData.period.payDate,
-          payDateYear: periodData.period.payDateYear,
-          actualNetOverride: clearOverride ? null : overrideVal > 0 ? overrideVal : null,
-          note: overrideNote,
-        }),
+  const handleSaveMeta = (clearOverride = false) =>
+    save(async () => {
+      await api("/api/timesheet", "PATCH", {
+        action: "save_period_meta",
+        periodKey: period?.periodKey,
+        actualNetOverride: !clearOverride && overrideVal > 0 ? overrideVal : null,
+        note: overrideNote,
       });
-      if (res.ok) {
-        if (clearOverride) setOverrideVal(0);
-        await loadData();
-      }
-    } finally {
-      setSavingMeta(false);
-    }
-  };
+      await reload();
+      return clearOverride ? "Back to the estimate." : "Paystub details saved.";
+    });
 
   const shiftMonth = (delta: number) => {
     const [y, m] = selectedMonth.split("-").map(Number);
     const dt = new Date(Date.UTC(y, m - 1 + delta, 1));
+    if (dt.getUTCFullYear() !== clampYear(dt.getUTCFullYear())) return;
     setSelectedMonth(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`);
   };
 
@@ -257,40 +212,41 @@ export function TimesheetView() {
           <h1 className="text-xl font-bold tracking-tight text-text">Timesheet</h1>
           <p className="text-xs text-text-muted">Private to your account. Never visible in Household Financials.</p>
         </div>
-        <div className="inline-flex rounded-lg border border-border bg-surface p-0.5">
-          {(["period", "monthly", "yearly"] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setSubTab(tab)}
-              className={`rounded-md px-3 py-1.5 text-xs font-semibold capitalize transition ${
-                subTab === tab ? "bg-accent text-accent-text" : "text-text-muted hover:text-text"
-              }`}
-            >
-              {tab === "period" ? "Pay Period" : tab}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          label="Timesheet view"
+          value={subTab}
+          onChange={setSubTab}
+          options={[
+            { id: "period", label: "Pay Period" },
+            { id: "monthly", label: "monthly" },
+            { id: "yearly", label: "yearly" },
+          ]}
+        />
       </div>
 
-      {loading && <div className="lf-card p-8 text-center text-sm text-text-muted">Loading timesheet...</div>}
+      {notice}
+      {data?.view !== subTab && <LoadState error={error} onRetry={reload} />}
+      {periodData && !period && (
+        <div className="lf-card p-6 text-sm text-text-muted">No pay periods yet. Check Settings → Pay Schedule.</div>
+      )}
 
       {/* ================= PAY PERIOD VIEW ================= */}
-      {!loading && subTab === "period" && periodData?.period && (
+      {subTab === "period" && periodData && period && (
         <div className="space-y-4">
           {/* Period Switcher & Pay Summary Bar */}
           <div className="lf-card p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-[240px]">
-                <label className="mb-1 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-text-muted">
-                  Pay Period
+                <div className="mb-1 flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-text-muted">
+                  <label htmlFor={periodSelectId}>Pay Period</label>
                   <HelpPopover
                     title="Pay Period Numbering"
                     content="Pay periods reset to Pay Period 1 each calendar year based on the Period End Date year."
                   />
-                </label>
+                </div>
                 <select
-                  value={periodData.period.periodKey}
+                  id={periodSelectId}
+                  value={period.periodKey}
                   onChange={(e) => setSelectedPeriodKey(e.target.value)}
                   className="lf-input font-semibold"
                 >
@@ -301,10 +257,10 @@ export function TimesheetView() {
                   ))}
                 </select>
                 <p className="mt-1 text-xs text-text-muted">
-                  Pay Date: <span className="font-medium text-text">{formatDateShort(periodData.period.payDate)}</span>
-                  {periodData.period.payDateYear !== periodData.period.periodEndYear && (
+                  Pay Date: <span className="font-medium text-text">{formatDateShort(period.payDate)}</span>
+                  {period.payDateYear !== period.periodEndYear && (
                     <span className="ml-2 rounded bg-info-soft px-1.5 py-0.5 text-[10px] font-semibold text-info">
-                      Counts in {periodData.period.payDateYear} W-2
+                      Counts in {period.payDateYear} W-2
                     </span>
                   )}
                 </p>
@@ -338,45 +294,44 @@ export function TimesheetView() {
             <div className="mt-3 border-t border-border pt-3">
               <button
                 type="button"
+                aria-expanded={overrideOpen}
                 onClick={() => setOverrideOpen((o) => !o)}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"
+                className="inline-flex items-center gap-1.5 py-1 text-left text-xs font-medium text-accent hover:underline"
               >
                 {overrideOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                 Paystub Actual Net Override &amp; Period Note
               </button>
               {overrideOpen && (
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div>
-                    <label className="mb-1 block text-xs text-text-muted">Actual Net Pay ($)</label>
+                  <Field label="Actual Net Pay ($)">
                     <NumericInput
                       value={overrideVal}
                       onChange={setOverrideVal}
                       placeholder="0"
                       ariaLabel="Actual Net Pay Override"
                     />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="mb-1 block text-xs text-text-muted">Period Note</label>
+                  </Field>
+                  <Field label="Period Note" className="sm:col-span-2">
                     <input
                       value={overrideNote}
                       onChange={(e) => setOverrideNote(e.target.value)}
                       placeholder="e.g., Holiday shift differential or retro adjustment"
                       className="lf-input"
                     />
-                  </div>
+                  </Field>
                   <div className="flex items-center gap-2 sm:col-span-3">
                     <button
                       type="button"
-                      disabled={savingMeta}
+                      disabled={busy}
                       onClick={() => handleSaveMeta(false)}
                       className="lf-btn-primary text-xs"
                     >
-                      {savingMeta ? "Saving..." : "Save Override & Note"}
+                      {busy ? "Saving..." : "Save Override & Note"}
                     </button>
-                    {periodData.period.actualNetOverride !== null && (
+                    {period.actualNetOverride !== null && (
                       <button
                         type="button"
-                        disabled={savingMeta}
+                        disabled={busy}
                         onClick={() => handleSaveMeta(true)}
                         className="lf-btn-secondary text-xs"
                       >
@@ -394,7 +349,8 @@ export function TimesheetView() {
             <div className="lf-card p-3.5">
               <span className="text-xs font-medium text-text-muted">Vacation</span>
               <p className="mt-1 text-xl font-bold tabular-nums text-text">
-                {formatHours(periodData.balances.vacation)} <span className="text-xs font-normal text-text-muted">hrs</span>
+                {formatHours(periodData.balances.vacation)}{" "}
+                <span className="text-xs font-normal text-text-muted">hrs</span>
               </p>
             </div>
             <div className="lf-card p-3.5">
@@ -414,7 +370,7 @@ export function TimesheetView() {
                 <span className="text-xs font-medium text-text-muted">DH</span>
                 <HelpPopover
                   title="Designated Holiday (DH)"
-                  content="Year-based allowance (e.g., 8.0 hrs in 2026, 16.0 hrs in 2027+). Adjust in Settings → Rates & Accruals."
+                  content="Holiday hours left this year. Set the yearly allowance in Settings → Rates & Accruals."
                 />
               </div>
               <p className="mt-1 text-xl font-bold tabular-nums text-positive">
@@ -442,7 +398,7 @@ export function TimesheetView() {
                     <th className="px-2.5 py-2.5 text-right font-medium">Sick</th>
                     <th className="px-2.5 py-2.5 text-right font-medium">Comp</th>
                     <th className="px-2.5 py-2.5 text-right font-medium">Vac</th>
-                    <th className="px-2.5 py-2.5 text-right font-medium">Other</th>
+                    <th className="px-2.5 py-2.5 text-right font-medium">DH/Other</th>
                     <th className="px-4 py-2.5 text-right font-medium">Total</th>
                   </tr>
                 </thead>
@@ -459,18 +415,29 @@ export function TimesheetView() {
                           isWeekend ? "bg-surface-2/25" : ""
                         }`}
                       >
-                        <td className="px-4 py-2.5 font-medium text-text whitespace-nowrap">
-                          <span className="mr-1.5 inline-block w-8 text-xs text-text-muted">{wd}</span>
-                          {formatDateMonthDay(d.workDate)}
+                        <td className="whitespace-nowrap px-4 py-1.5 font-medium text-text">
+                          {/* The row handles the click; the button makes it reachable by keyboard */}
+                          <button type="button" aria-haspopup="dialog" className="rounded py-1 text-left">
+                            <span className="mr-1.5 inline-block w-8 text-xs text-text-muted">{wd}</span>
+                            {formatDateMonthDay(d.workDate)}
+                          </button>
+                          {d.note && (
+                            <span
+                              className="block max-w-[10rem] truncate text-[11px] font-normal text-text-muted"
+                              title={d.note}
+                            >
+                              {d.note}
+                            </span>
+                          )}
                         </td>
                         <td className="px-2.5 py-2.5 text-right tabular-nums text-text">
-                          {d.regHrs > 0 ? formatHours(d.regHrs) : <span className="text-text-muted/40">—</span>}
+                          {d.regHrs > 0 ? formatHours(d.regHrs) : <span className="text-text-muted">—</span>}
                         </td>
                         <td className="px-2.5 py-2.5 text-right tabular-nums text-warning">
-                          {d.otHrs > 0 ? formatHours(d.otHrs) : <span className="text-text-muted/40">—</span>}
+                          {d.otHrs > 0 ? formatHours(d.otHrs) : <span className="text-text-muted">—</span>}
                         </td>
                         <td className="px-2.5 py-2.5 text-right tabular-nums text-text">
-                          {d.sickHrs > 0 ? formatHours(d.sickHrs) : <span className="text-text-muted/40">—</span>}
+                          {d.sickHrs > 0 ? formatHours(d.sickHrs) : <span className="text-text-muted">—</span>}
                         </td>
                         <td className="px-2.5 py-2.5 text-right tabular-nums text-info">
                           {d.compEarnedHrs > 0 || d.compUsedHrs > 0 ? (
@@ -478,21 +445,21 @@ export function TimesheetView() {
                               d.compUsedHrs > 0 ? ` -${formatHours(d.compUsedHrs)}` : ""
                             }`
                           ) : (
-                            <span className="text-text-muted/40">—</span>
+                            <span className="text-text-muted">—</span>
                           )}
                         </td>
                         <td className="px-2.5 py-2.5 text-right tabular-nums text-text">
-                          {d.vacHrs > 0 ? formatHours(d.vacHrs) : <span className="text-text-muted/40">—</span>}
+                          {d.vacHrs > 0 ? formatHours(d.vacHrs) : <span className="text-text-muted">—</span>}
                         </td>
                         <td className="px-2.5 py-2.5 text-right tabular-nums text-text">
                           {d.dhHrs + d.otherHrs > 0 ? (
                             formatHours(d.dhHrs + d.otherHrs)
                           ) : (
-                            <span className="text-text-muted/40">—</span>
+                            <span className="text-text-muted">—</span>
                           )}
                         </td>
                         <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-text">
-                          {total > 0 ? formatHours(total) : <span className="text-text-muted/40">0</span>}
+                          {total > 0 ? formatHours(total) : <span className="text-text-muted">0</span>}
                         </td>
                       </tr>
                     );
@@ -506,6 +473,7 @@ export function TimesheetView() {
                     <td className="px-2.5 py-2.5 text-right tabular-nums">{formatHours(periodData.summary.sickHrs)}</td>
                     <td className="px-2.5 py-2.5 text-right tabular-nums">
                       +{formatHours(periodData.summary.compEarnedHrs)}
+                      {periodData.summary.compUsedHrs > 0 && ` -${formatHours(periodData.summary.compUsedHrs)}`}
                     </td>
                     <td className="px-2.5 py-2.5 text-right tabular-nums">{formatHours(periodData.summary.vacHrs)}</td>
                     <td className="px-2.5 py-2.5 text-right tabular-nums">
@@ -521,17 +489,27 @@ export function TimesheetView() {
       )}
 
       {/* ================= MONTHLY VIEW ================= */}
-      {!loading && subTab === "monthly" && monthlyData && (
+      {subTab === "monthly" && monthlyData && (
         <div className="space-y-4">
           <div className="lf-card flex flex-wrap items-center justify-between gap-3 p-4">
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => shiftMonth(-1)} className="lf-btn-secondary p-2">
+              <button
+                type="button"
+                aria-label="Previous month"
+                onClick={() => shiftMonth(-1)}
+                className="lf-btn-secondary p-2"
+              >
                 <ChevronLeft className="h-4 w-4" />
               </button>
               <span className="min-w-[160px] text-center text-sm font-bold text-text">
                 {formatMonthLabel(monthlyData.month)}
               </span>
-              <button type="button" onClick={() => shiftMonth(1)} className="lf-btn-secondary p-2">
+              <button
+                type="button"
+                aria-label="Next month"
+                onClick={() => shiftMonth(1)}
+                className="lf-btn-secondary p-2"
+              >
                 <ChevronRight className="h-4 w-4" />
               </button>
             </div>
@@ -546,7 +524,9 @@ export function TimesheetView() {
               </div>
               <div>
                 <span className="block text-[11px] text-text-muted">Est. Net</span>
-                <span className="font-bold tabular-nums text-positive">{formatCurrency(monthlyData.totals.effectiveNet)}</span>
+                <span className="font-bold tabular-nums text-positive">
+                  {formatCurrency(monthlyData.totals.effectiveNet)}
+                </span>
               </div>
             </div>
           </div>
@@ -567,7 +547,8 @@ export function TimesheetView() {
                   <span className="text-xs font-medium text-accent">Open →</span>
                 </div>
                 <p className="mt-0.5 text-xs text-text-muted">
-                  {formatDateMonthDay(p.startDate)} – {formatDateMonthDay(p.endDate)} · Paid {formatDateShort(p.payDate)}
+                  {formatDateMonthDay(p.startDate)} – {formatDateMonthDay(p.endDate)} · Paid{" "}
+                  {formatDateShort(p.payDate)}
                 </p>
                 <div className="mt-3 flex items-center justify-between text-xs tabular-nums">
                   <span className="text-text-muted">{formatHours(p.totalHrs)} hrs</span>
@@ -580,13 +561,14 @@ export function TimesheetView() {
       )}
 
       {/* ================= YEARLY W-2 VIEW ================= */}
-      {!loading && subTab === "yearly" && yearlyData && (
+      {subTab === "yearly" && yearlyData && (
         <div className="space-y-4">
           <div className="lf-card flex flex-wrap items-center justify-between gap-3 p-4">
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSelectedYear((y) => y - 1)}
+                aria-label="Previous year"
+                onClick={() => setSelectedYear((y) => clampYear(y - 1))}
                 className="lf-btn-secondary p-2"
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -596,7 +578,8 @@ export function TimesheetView() {
               </span>
               <button
                 type="button"
-                onClick={() => setSelectedYear((y) => y + 1)}
+                aria-label="Next year"
+                onClick={() => setSelectedYear((y) => clampYear(y + 1))}
                 className="lf-btn-secondary p-2"
               >
                 <ChevronRight className="h-4 w-4" />
@@ -613,7 +596,9 @@ export function TimesheetView() {
               </div>
               <div>
                 <span className="block text-[11px] text-text-muted">W-2 Net YTD</span>
-                <span className="font-bold tabular-nums text-positive">{formatCurrency(yearlyData.w2Totals.effectiveNet)}</span>
+                <span className="font-bold tabular-nums text-positive">
+                  {formatCurrency(yearlyData.w2Totals.effectiveNet)}
+                </span>
               </div>
               <div>
                 <span className="block text-[11px] text-text-muted">Total Hours</span>
@@ -626,25 +611,42 @@ export function TimesheetView() {
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <div className="lf-card p-3.5">
               <span className="text-xs font-medium text-text-muted">Vacation</span>
-              <p className="mt-1 text-lg font-bold tabular-nums text-text">{formatHours(yearlyData.balances.vacation)} hrs</p>
-              <p className="text-[11px] text-text-muted">+{formatHours(yearlyData.balances.vacAccrued)} accrued · -{formatHours(yearlyData.balances.vacUsed)} used</p>
+              <p className="mt-1 text-lg font-bold tabular-nums text-text">
+                {formatHours(yearlyData.balances.vacation)} hrs
+              </p>
+              <p className="text-[11px] text-text-muted">
+                +{formatHours(yearlyData.balances.vacAccrued)} accrued · -{formatHours(yearlyData.balances.vacUsed)}{" "}
+                used
+              </p>
             </div>
             <div className="lf-card p-3.5">
               <span className="text-xs font-medium text-text-muted">Sick</span>
-              <p className="mt-1 text-lg font-bold tabular-nums text-text">{formatHours(yearlyData.balances.sick)} hrs</p>
-              <p className="text-[11px] text-text-muted">+{formatHours(yearlyData.balances.sickAccrued)} accrued · -{formatHours(yearlyData.balances.sickUsed)} used</p>
+              <p className="mt-1 text-lg font-bold tabular-nums text-text">
+                {formatHours(yearlyData.balances.sick)} hrs
+              </p>
+              <p className="text-[11px] text-text-muted">
+                +{formatHours(yearlyData.balances.sickAccrued)} accrued · -{formatHours(yearlyData.balances.sickUsed)}{" "}
+                used
+              </p>
             </div>
             <div className="lf-card p-3.5">
               <span className="text-xs font-medium text-text-muted">Comp</span>
-              <p className="mt-1 text-lg font-bold tabular-nums text-info">{formatHours(yearlyData.balances.comp)} hrs</p>
-              <p className="text-[11px] text-text-muted">+{formatHours(yearlyData.balances.compEarned)} earned · -{formatHours(yearlyData.balances.compUsed)} used</p>
+              <p className="mt-1 text-lg font-bold tabular-nums text-info">
+                {formatHours(yearlyData.balances.comp)} hrs
+              </p>
+              <p className="text-[11px] text-text-muted">
+                +{formatHours(yearlyData.balances.compEarned)} earned · -{formatHours(yearlyData.balances.compUsed)}{" "}
+                used
+              </p>
             </div>
             <div className="lf-card p-3.5">
               <span className="text-xs font-medium text-text-muted">DH (Designated Holiday)</span>
               <p className="mt-1 text-lg font-bold tabular-nums text-positive">
                 {formatHours(yearlyData.balances.dh)} / {formatHours(yearlyData.balances.dhAllowance)} hrs
               </p>
-              <p className="text-[11px] text-text-muted">{formatHours(yearlyData.balances.dhUsed)} used in {yearlyData.year}</p>
+              <p className="text-[11px] text-text-muted">
+                {formatHours(yearlyData.balances.dhUsed)} used in {yearlyData.year}
+              </p>
             </div>
           </div>
 
@@ -688,92 +690,87 @@ export function TimesheetView() {
       <Modal
         open={Boolean(editingDay)}
         onClose={() => setEditingDay(null)}
-        title={editingDay ? `Edit Day — ${formatWeekdayShort(editingDay.workDate)}, ${formatDateShort(editingDay.workDate)}` : "Edit Day"}
-        subtitle="Zeros display as muted placeholders — type directly to replace."
+        title={
+          editingDay
+            ? `Edit Day — ${formatWeekdayShort(editingDay.workDate)}, ${formatDateShort(editingDay.workDate)}`
+            : "Edit Day"
+        }
+        subtitle="Clear every field to remove the day."
       >
         {editingDay && (
           <form onSubmit={handleSaveDay} className="space-y-4">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-muted">Regular</label>
+              <Field label="Regular">
                 <NumericInput
                   value={editingDay.regHrs}
                   onChange={(v) => setEditingDay({ ...editingDay, regHrs: v })}
                   ariaLabel="Regular hours"
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-muted">Overtime</label>
+              </Field>
+              <Field label="Overtime">
                 <NumericInput
                   value={editingDay.otHrs}
                   onChange={(v) => setEditingDay({ ...editingDay, otHrs: v })}
                   ariaLabel="Overtime hours"
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-muted">Sick</label>
+              </Field>
+              <Field label="Sick">
                 <NumericInput
                   value={editingDay.sickHrs}
                   onChange={(v) => setEditingDay({ ...editingDay, sickHrs: v })}
                   ariaLabel="Sick hours"
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-muted">Vacation</label>
+              </Field>
+              <Field label="Vacation">
                 <NumericInput
                   value={editingDay.vacHrs}
                   onChange={(v) => setEditingDay({ ...editingDay, vacHrs: v })}
                   ariaLabel="Vacation hours"
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-muted">Comp Earned</label>
+              </Field>
+              <Field label="Comp Earned">
                 <NumericInput
                   value={editingDay.compEarnedHrs}
                   onChange={(v) => setEditingDay({ ...editingDay, compEarnedHrs: v })}
                   ariaLabel="Comp earned hours"
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-muted">Comp Used</label>
+              </Field>
+              <Field label="Comp Used">
                 <NumericInput
                   value={editingDay.compUsedHrs}
                   onChange={(v) => setEditingDay({ ...editingDay, compUsedHrs: v })}
                   ariaLabel="Comp used hours"
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-muted">DH</label>
+              </Field>
+              <Field label="DH">
                 <NumericInput
                   value={editingDay.dhHrs}
                   onChange={(v) => setEditingDay({ ...editingDay, dhHrs: v })}
                   ariaLabel="DH hours"
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-text-muted">Other</label>
+              </Field>
+              <Field label="Other">
                 <NumericInput
                   value={editingDay.otherHrs}
                   onChange={(v) => setEditingDay({ ...editingDay, otherHrs: v })}
                   ariaLabel="Other hours"
                 />
-              </div>
+              </Field>
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-text-muted">Day Note</label>
+            <Field label="Day Note">
               <input
                 value={editingDay.note}
                 onChange={(e) => setEditingDay({ ...editingDay, note: e.target.value })}
                 className="lf-input"
                 placeholder="Optional note for this shift"
               />
-            </div>
+            </Field>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setEditingDay(null)} className="lf-btn-secondary">
                 Cancel
               </button>
-              <button type="submit" disabled={savingDay} className="lf-btn-primary">
-                {savingDay ? "Saving..." : "Save Day"}
+              <button type="submit" disabled={busy} className="lf-btn-primary">
+                {busy ? "Saving..." : "Save Day"}
               </button>
             </div>
           </form>

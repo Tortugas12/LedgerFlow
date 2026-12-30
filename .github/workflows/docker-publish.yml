@@ -41,6 +41,12 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Build
+        run: npm run build
+
+      - name: Test the running server
+        run: npm run test:server
+
   build-and-push:
     name: Build & Push to GHCR
     needs: verify

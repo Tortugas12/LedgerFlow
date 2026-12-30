@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ShieldCheck, UserPlus, KeyRound, Trash2, Lock, LogOut } from "lucide-react";
 import { Modal } from "@/components/Modal";
+import { ErrorNote, Field, useSave } from "@/components/ui";
+import { api } from "@/lib/client";
 
 interface BlindUserRow {
   id: string;
@@ -34,118 +36,88 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
   const [resetUser, setResetUser] = useState<BlindUserRow | null>(null);
   const [resetPassword, setResetPassword] = useState("");
 
+  const { notice, busy, save } = useSave();
+
   const loadUsers = useCallback(async () => {
-    setLoading(true);
     try {
-      const res = await fetch("/api/admin/users", { cache: "no-store" });
-      if (res.status === 401) {
-        setAuthenticated(false);
-        setUsers([]);
-        return;
-      }
-      if (!res.ok) throw new Error("Failed to load users");
-      const data = await res.json();
-      setAuthenticated(true);
-      setUsers(data.users ?? []);
-    } catch {
-      setError("Could not reach Admin API.");
+      const { adminAuthenticated } = await api<{ adminAuthenticated: boolean }>("/api/auth/status");
+      setAuthenticated(adminAuthenticated);
+      if (adminAuthenticated) setUsers((await api<{ users: BlindUserRow[] }>("/api/admin/users")).users);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load users.");
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadUsers();
+    void loadUsers();
   }, [loadUsers]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    const res = await fetch("/api/admin/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error || "Invalid Admin password.");
-      return;
+    try {
+      await api("/api/admin/login", "POST", { password });
+      setPassword("");
+      await loadUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Sign in failed.");
     }
-    setPassword("");
-    await loadUsers();
   };
 
-  const handleLogout = async () => {
-    await fetch("/api/admin/logout", { method: "POST" });
-    setAuthenticated(false);
-    setUsers([]);
-  };
+  const handleLogout = () =>
+    save(async () => {
+      await api("/api/admin/logout", "POST");
+      setAuthenticated(false);
+      setUsers([]);
+      return "Admin Console locked.";
+    });
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
-    const res = await fetch("/api/admin/users", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const ok = await save(async () => {
+      await api("/api/admin/users", "POST", {
         username: newUsername,
         displayName: newDisplay,
         password: newPassword,
         isHouseholdMember: newHousehold,
-      }),
+      });
+      await loadUsers();
+      return "Account created.";
     });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error || "Failed to create user.");
-      return;
-    }
+    if (!ok) return;
     setCreateOpen(false);
     setNewUsername("");
     setNewDisplay("");
     setNewPassword("");
-    await loadUsers();
   };
 
-  const toggleActive = async (u: BlindUserRow) => {
-    await fetch(`/api/admin/users/${u.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isActive: !u.isActive }),
+  const updateUser = (u: BlindUserRow, changes: Record<string, unknown>, done: string) =>
+    save(async () => {
+      await api(`/api/admin/users/${u.id}`, "PATCH", changes);
+      await loadUsers();
+      return done;
     });
-    await loadUsers();
-  };
-
-  const toggleHousehold = async (u: BlindUserRow) => {
-    await fetch(`/api/admin/users/${u.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isHouseholdMember: !u.isHouseholdMember }),
-    });
-    await loadUsers();
-  };
 
   const handleReset = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetUser) return;
-    setError("");
-    const res = await fetch(`/api/admin/users/${resetUser.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ newPassword: resetPassword }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error || "Password must be at least 8 characters.");
-      return;
+    if (
+      await updateUser(resetUser, { newPassword: resetPassword }, "Password saved. They are signed out everywhere.")
+    ) {
+      setResetUser(null);
+      setResetPassword("");
     }
-    setResetUser(null);
-    setResetPassword("");
   };
 
-  const handleDelete = async (u: BlindUserRow) => {
+  const handleDelete = (u: BlindUserRow) => {
     if (!window.confirm(`Delete account "${u.username}" and all of its stored data?`)) return;
-    await fetch(`/api/admin/users/${u.id}`, { method: "DELETE" });
-    await loadUsers();
+    void save(async () => {
+      await api(`/api/admin/users/${u.id}`, "DELETE");
+      await loadUsers();
+      return "Account deleted.";
+    });
   };
 
   if (loading) {
@@ -167,12 +139,9 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
               </p>
             </div>
           </div>
-          {error && (
-            <p className="mb-3 rounded-lg bg-negative-soft px-3 py-2 text-xs text-negative">{error}</p>
-          )}
+          <ErrorNote>{error}</ErrorNote>
           <form onSubmit={handleLogin} className="space-y-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-text-muted">Admin Password</label>
+            <Field label="Admin Password">
               <input
                 type="password"
                 required
@@ -181,7 +150,7 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
                 className="lf-input"
                 placeholder="Enter separate Admin password"
               />
-            </div>
+            </Field>
             <div className="flex items-center gap-2">
               <button type="submit" className="lf-btn-primary flex-1">
                 Unlock Admin Console
@@ -200,6 +169,7 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
 
   return (
     <div className="space-y-4">
+      {notice}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-positive-soft text-positive">
@@ -213,7 +183,11 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => setCreateOpen(true)} className="lf-btn-primary inline-flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="lf-btn-primary inline-flex items-center gap-1.5"
+          >
             <UserPlus className="h-4 w-4" />
             Add User
           </button>
@@ -224,9 +198,7 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
         </div>
       </div>
 
-      {error && (
-        <p className="rounded-lg bg-negative-soft px-3 py-2 text-xs text-negative">{error}</p>
-      )}
+      <ErrorNote>{error}</ErrorNote>
 
       <div className="lf-card overflow-x-auto">
         <table className="w-full min-w-[600px] text-left text-sm">
@@ -249,11 +221,13 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
                 <td className="px-4 py-3">
                   <button
                     type="button"
-                    onClick={() => toggleActive(u)}
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                      u.isActive
-                        ? "bg-positive-soft text-positive"
-                        : "bg-negative-soft text-negative"
+                    disabled={busy}
+                    aria-label={`Sign-in for ${u.username}: ${u.isActive ? "active" : "disabled"}. Change`}
+                    onClick={() =>
+                      updateUser(u, { isActive: !u.isActive }, u.isActive ? "Account disabled." : "Account enabled.")
+                    }
+                    className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                      u.isActive ? "bg-positive-soft text-positive" : "bg-negative-soft text-negative"
                     }`}
                   >
                     {u.isActive ? "Active" : "Disabled"}
@@ -262,11 +236,17 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
                 <td className="px-4 py-3">
                   <button
                     type="button"
-                    onClick={() => toggleHousehold(u)}
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                      u.isHouseholdMember
-                        ? "bg-info-soft text-info"
-                        : "bg-surface-3 text-text-muted"
+                    disabled={busy}
+                    aria-label={`Household view for ${u.username}: ${u.isHouseholdMember ? "included" : "excluded"}. Change`}
+                    onClick={() =>
+                      updateUser(
+                        u,
+                        { isHouseholdMember: !u.isHouseholdMember },
+                        u.isHouseholdMember ? "Removed from the household." : "Added to the household."
+                      )
+                    }
+                    className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                      u.isHouseholdMember ? "bg-info-soft text-info" : "bg-surface-3 text-text-muted"
                     }`}
                   >
                     {u.isHouseholdMember ? "Included" : "Excluded"}
@@ -282,6 +262,7 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
                       onClick={() => setResetUser(u)}
                       className="rounded-lg p-1.5 text-text-muted hover:bg-surface-2 hover:text-text"
                       title="Reset password"
+                      aria-label={`Reset password for ${u.username}`}
                     >
                       <KeyRound className="h-4 w-4" />
                     </button>
@@ -290,6 +271,7 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
                       onClick={() => handleDelete(u)}
                       className="rounded-lg p-1.5 text-negative hover:bg-negative-soft"
                       title="Delete user"
+                      aria-label={`Delete ${u.username}`}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -303,8 +285,7 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
 
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Create Account">
         <form onSubmit={handleCreate} className="space-y-3">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-text-muted">Username</label>
+          <Field label="Username">
             <input
               required
               value={newUsername}
@@ -312,9 +293,8 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
               className="lf-input"
               placeholder="e.g. alex"
             />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-text-muted">Display Name</label>
+          </Field>
+          <Field label="Display Name">
             <input
               required
               value={newDisplay}
@@ -322,18 +302,18 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
               className="lf-input"
               placeholder="Alex"
             />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-text-muted">Password (min 8 chars)</label>
+          </Field>
+          <Field label="Password (min 8 chars)">
             <input
               required
               type="password"
+              autoComplete="new-password"
               minLength={8}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               className="lf-input"
             />
-          </div>
+          </Field>
           <label className="flex items-center gap-2 text-xs text-text">
             <input
               type="checkbox"
@@ -347,7 +327,7 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
             <button type="button" onClick={() => setCreateOpen(false)} className="lf-btn-secondary">
               Cancel
             </button>
-            <button type="submit" className="lf-btn-primary">
+            <button type="submit" disabled={busy} className="lf-btn-primary">
               Create User
             </button>
           </div>
@@ -360,22 +340,22 @@ export function AdminConsoleView({ onClose }: AdminConsoleViewProps) {
         title={`Reset Password — @${resetUser?.username ?? ""}`}
       >
         <form onSubmit={handleReset} className="space-y-3">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-text-muted">New Password (min 8 chars)</label>
+          <Field label="New Password (min 8 chars)">
             <input
               required
               type="password"
+              autoComplete="new-password"
               minLength={8}
               value={resetPassword}
               onChange={(e) => setResetPassword(e.target.value)}
               className="lf-input"
             />
-          </div>
+          </Field>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setResetUser(null)} className="lf-btn-secondary">
               Cancel
             </button>
-            <button type="submit" className="lf-btn-primary">
+            <button type="submit" disabled={busy} className="lf-btn-primary">
               Save Password
             </button>
           </div>

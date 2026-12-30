@@ -62,11 +62,7 @@ function getFixedLengthDays(freq: PayFrequency): number {
  * to seedPayday and paydayLagDays, then numbers them starting at 1 for each
  * calendar year of the **Period End Date**.
  */
-export function generatePayPeriods(
-  config: PayScheduleConfig,
-  fromYear: number,
-  toYear: number
-): PayPeriodInfo[] {
+export function generatePayPeriods(config: PayScheduleConfig, fromYear: number, toYear: number): PayPeriodInfo[] {
   const freq = config.payFrequency;
   const lag = Math.max(0, Math.round(config.paydayLagDays));
   const rawPeriods: Array<{ startDate: string; endDate: string; payDate: string }> = [];
@@ -82,17 +78,11 @@ export function generatePayPeriods(
     const startBound = `${fromYear - 1}-12-01`;
     const endBound = `${toYear + 1}-02-01`;
 
-    // Walk backward to startBound
-    let firstEnd = alignedEnd;
+    // Jump straight to the last period end on or before startBound, however old the anchor is
+    const gapDays = Math.round((parseIsoDate(startBound).getTime() - parseIsoDate(alignedEnd).getTime()) / 86_400_000);
+    let cursorEnd = addDaysIso(alignedEnd, Math.floor(gapDays / len) * len);
     let guard = 0;
-    while (firstEnd > startBound && guard < 500) {
-      firstEnd = addDaysIso(firstEnd, -len);
-      guard += 1;
-    }
-
-    let cursorEnd = firstEnd;
-    guard = 0;
-    while (cursorEnd <= endBound && guard < 600) {
+    while (cursorEnd <= endBound && guard < 6000) {
       const startDate = addDaysIso(cursorEnd, -(len - 1));
       const payDate = addDaysIso(cursorEnd, lag);
       rawPeriods.push({ startDate, endDate: cursorEnd, payDate });
@@ -157,15 +147,10 @@ export function generatePayPeriods(
     };
   });
 
-  return numbered.filter(
-    (p) => p.periodEndYear >= fromYear && p.periodEndYear <= toYear
-  );
+  return numbered.filter((p) => p.periodEndYear >= fromYear && p.periodEndYear <= toYear);
 }
 
-export function findCurrentPayPeriod(
-  periods: PayPeriodInfo[],
-  todayIso: string
-): PayPeriodInfo | null {
+export function findCurrentPayPeriod(periods: PayPeriodInfo[], todayIso: string): PayPeriodInfo | null {
   const exact = periods.find((p) => todayIso >= p.startDate && todayIso <= p.endDate);
   if (exact) return exact;
   const upcoming = periods.find((p) => p.endDate >= todayIso);
@@ -190,15 +175,7 @@ export interface DayHoursInput {
 
 export function calcDayTotalHours(day: DayHoursInput): number {
   return Number(
-    (
-      day.regHrs +
-      day.otHrs +
-      day.sickHrs +
-      day.compUsedHrs +
-      day.vacHrs +
-      day.dhHrs +
-      day.otherHrs
-    ).toFixed(2)
+    (day.regHrs + day.otHrs + day.sickHrs + day.compUsedHrs + day.vacHrs + day.dhHrs + day.otherHrs).toFixed(2)
   );
 }
 
@@ -230,15 +207,11 @@ export function calcPeriodPay(
   }
 
   const paidStraightHrs = regHrs + sickHrs + compUsedHrs + vacHrs + dhHrs + otherHrs;
-  const grossPay = Number(
-    (paidStraightHrs * hourlyRate + otHrs * hourlyRate * otMultiplier).toFixed(2)
-  );
+  const grossPay = Number((paidStraightHrs * hourlyRate + otHrs * hourlyRate * otMultiplier).toFixed(2));
   const estDeductions = Number((grossPay * estimatedTaxRate).toFixed(2));
   const estNet = Number((grossPay - estDeductions).toFixed(2));
   const effectiveNet =
-    actualNetOverride !== null && actualNetOverride !== undefined
-      ? Number(actualNetOverride.toFixed(2))
-      : estNet;
+    actualNetOverride !== null && actualNetOverride !== undefined ? Number(actualNetOverride.toFixed(2)) : estNet;
 
   return {
     regHrs: Number(regHrs.toFixed(2)),
@@ -262,10 +235,7 @@ export function calcPeriodPay(
  * Resolves DH (Designated Holiday) allowance for a given calendar year.
  * Defaults to 8.0 hrs for 2026 and 16.0 hrs for 2027+.
  */
-export function getDhAllowanceForYear(
-  dhAllowanceByYearJson: string,
-  year: number
-): number {
+export function getDhAllowanceForYear(dhAllowanceByYearJson: string, year: number): number {
   try {
     const parsed = JSON.parse(dhAllowanceByYearJson) as Record<string, number>;
     if (typeof parsed[String(year)] === "number") {
@@ -299,10 +269,7 @@ export interface PeriodEarningsRow {
  * Groups W-2 earnings strictly by **Pay Date year** (NOT Period End Date year).
  * Example: 2026 — Pay Period 27 paid on 2027-01-07 counts in 2027 W-2 YTD.
  */
-export function groupEarningsByPayDateYear(
-  rows: PeriodEarningsRow[],
-  w2Year: number
-) {
+export function groupEarningsByPayDateYear(rows: PeriodEarningsRow[], w2Year: number) {
   const included = rows.filter((r) => r.payDateYear === w2Year);
   const totals = included.reduce(
     (acc, r) => ({
