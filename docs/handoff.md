@@ -2,7 +2,7 @@
 
 Read this first. Keep it short and current: replace old content, do not pile it up.
 
-Last green commit: 4cbafbd783371724a0375470f146b394909e16c2
+Last green commit: 9d1bf7e4b39420c986c7ad892e38827a34696584
 
 ## Current branch
 `chore-agent-rules`: adds the shared rules and checks. No pull request yet.
