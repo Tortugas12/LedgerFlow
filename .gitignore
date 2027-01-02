@@ -10,3 +10,7 @@ coverage/
 .DS_Store
 *.log
 tsconfig.tsbuildinfo
+
+# Python caches and emulator audit output
+__pycache__/
+test_artifacts/
