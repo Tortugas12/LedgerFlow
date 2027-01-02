@@ -1,0 +1,2 @@
+# False positive, checked by hand: a made-up encryption key in a test.
+96a9702e2758ef23029c9a84b0f007febaa37857:tests/privacy-and-security.test.ts:generic-api-key:10
